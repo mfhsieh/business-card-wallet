@@ -355,6 +355,35 @@ async function resolveSnapshotMaxId(
   return rows[0]?.maxId ?? 0;
 }
 
+// Pagination snapshot stamp (2027-01-02 second residual
+// review): snapshotMaxId alone only excludes inserts — a
+// delete or edit mid-assembly still shifts offset pages
+// into duplicates/gaps that total checks can miss when a
+// delete and an edit cancel out. The stamp aggregates the
+// snapshot's row count, id sum, version sum and newest
+// updatedAt; any delete/edit inside the snapshot changes
+// it, the client assembly compares stamps across pages and
+// refetches on mismatch (pagedCards.ts).
+export async function snapshotStamp(
+  ctx: Ctx,
+  snapshotMaxId: number,
+): Promise<string> {
+  const db = ctx.db<typeof schema>();
+  const rows = await db
+    .select({
+      n: sql<number>`count(*)`,
+      idSum: sql<number>`coalesce(sum(${schema.cards.id}), 0)`,
+      versionSum: sql<number>`coalesce(sum(${schema.cards.version}), 0)`,
+      maxUpdated: sql<number>`coalesce(max(${schema.cards.updatedAt}), 0)`,
+    })
+    .from(schema.cards)
+    .where(lte(schema.cards.id, snapshotMaxId));
+  const row = rows[0];
+  return row
+    ? `${row.n}:${row.idSum}:${row.versionSum}:${row.maxUpdated}`
+    : "0:0:0:0";
+}
+
 async function loadCategoriesAndTotal(
   ctx: Ctx,
   snapshotMaxId: number,
@@ -398,7 +427,16 @@ async function loadCategoriesAndTotal(
 // can fall back to exact JS filtering for that one read.
 export async function rebuildStaleSearchIndex(ctx: Ctx): Promise<boolean> {
   const db = ctx.db<typeof schema>();
+  // Circuit breaker (2027-01-02 second residual review): if
+  // the write-back keeps failing, the same stale batch is
+  // re-read every round — the old loop spun up to 100 rounds
+  // (>=200 stale rows) and could time the search out. No
+  // progress (same id set twice) or a 10s budget ends the
+  // rebuild and the caller falls back to exact JS filtering.
+  const deadline = Date.now() + 10_000;
+  let previousSignature = "";
   for (let round = 0; round < 100; round++) {
+    if (Date.now() > deadline) return false;
     const stale = await db
       .select({
         id: schema.cards.id,
@@ -412,6 +450,9 @@ export async function rebuildStaleSearchIndex(ctx: Ctx): Promise<boolean> {
       .where(ne(schema.cards.searchIndexVersion, SEARCH_INDEX_VERSION))
       .limit(200);
     if (stale.length === 0) return true;
+    const signature = stale.map((row) => row.id).join(",");
+    if (signature === previousSignature) return false;
+    previousSignature = signature;
     await ensureSearchIndex(ctx, stale);
     // ensureSearchIndex swallows write failures (derived
     // cache); if the same rows are still stale next round the
@@ -436,6 +477,7 @@ export async function loadFilteredPage(
     limit: number;
     offset: number;
     snapshotMaxId?: number | null;
+    snapshotStamp?: string | null;
   },
 ): Promise<{
   pageIds: number[];
@@ -445,11 +487,13 @@ export async function loadFilteredPage(
   hasMore: boolean;
   nextOffset: number;
   snapshotMaxId: number;
+  snapshotStamp: string;
 }> {
   const db = ctx.db<typeof schema>();
   const parts = searchQueryParts(args.query);
   const tag = normalizeTaiChar(args.category.trim());
   const snapshotMaxId = await resolveSnapshotMaxId(ctx, args.snapshotMaxId);
+  const stamp = await snapshotStamp(ctx, snapshotMaxId);
   const { categories, total } = await loadCategoriesAndTotal(
     ctx,
     snapshotMaxId,
@@ -469,8 +513,19 @@ export async function loadFilteredPage(
   // the next step past tens of thousands of cards.
   const conditions = [withinSnapshot];
   if (tag) {
+    // Legacy rows may carry spaces around separators
+    // ("常用 、 客戶"): parseTags trims each part, so the SQL
+    // exact-element check must too, or those rows vanish
+    // from tag filtering (2027-01-02 second residual
+    // review). Strip space/tab/full-width-space adjacent to
+    // separators (repeated for runs) and trim the ends;
+    // spaces inside a tag itself are preserved.
+    let categoryExpr = sql`replace(replace(replace(${schema.cards.category}, '臺', '台'), ',', '、'), '，', '、')`;
+    for (let i = 0; i < 3; i++) {
+      categoryExpr = sql`replace(replace(replace(replace(replace(replace(${categoryExpr}, ' 、', '、'), '、 ', '、'), char(9) || '、', '、'), '、' || char(9), '、'), '　、', '、'), '、　', '、')`;
+    }
     conditions.push(
-      sql`instr('、' || replace(replace(replace(${schema.cards.category}, '臺', '台'), ',', '、'), '，', '、') || '、', ${`、${tag}、`}) > 0`,
+      sql`instr('、' || trim(${categoryExpr}, ' ' || char(9) || '　') || '、', ${`、${tag}、`}) > 0`,
     );
   }
   for (const part of parts) {
@@ -519,6 +574,7 @@ export async function loadFilteredPage(
         hasMore,
         nextOffset,
         snapshotMaxId,
+        snapshotStamp: stamp,
       };
     }
   }
@@ -547,6 +603,7 @@ export async function loadFilteredPage(
     hasMore: nextOffset < filteredTotal,
     nextOffset,
     snapshotMaxId,
+    snapshotStamp: stamp,
   };
 }
 
@@ -628,6 +685,10 @@ export const listRequest = z.object({
   // existing rows can still move totals — assemblePagedCards
   // on the client detects that and refetches.
   snapshotMaxId: z.number().int().positive().nullable().default(null),
+  // Echo of the first page's snapshotStamp; the server
+  // recomputes it per page and the client refetches the
+  // assembly when pages disagree (delete/edit mid-load).
+  snapshotStamp: z.string().max(100).nullable().default(null),
 });
 
 export const pageMetaOut = {
@@ -635,6 +696,7 @@ export const pageMetaOut = {
   hasMore: z.boolean(),
   nextOffset: z.number(),
   snapshotMaxId: z.number(),
+  snapshotStamp: z.string(),
 };
 
 export const cardSummaryOut = z.object({
@@ -733,6 +795,7 @@ export async function loadSummaryPage(
     limit: number;
     offset: number;
     snapshotMaxId?: number | null;
+    snapshotStamp?: string | null;
   },
 ): Promise<{
   page: SummaryRow[];
@@ -742,10 +805,12 @@ export async function loadSummaryPage(
   hasMore: boolean;
   nextOffset: number;
   snapshotMaxId: number;
+  snapshotStamp: string;
 } | null> {
   if (args.query.trim() || args.category.trim()) return null;
   const db = ctx.db<typeof schema>();
   const snapshotMaxId = await resolveSnapshotMaxId(ctx, args.snapshotMaxId);
+  const stamp = await snapshotStamp(ctx, snapshotMaxId);
   const [page, { categories, total }] = await Promise.all([
     db
       .select(summaryColumns)
@@ -768,5 +833,6 @@ export async function loadSummaryPage(
     hasMore: nextOffset < total,
     nextOffset,
     snapshotMaxId,
+    snapshotStamp: stamp,
   };
 }

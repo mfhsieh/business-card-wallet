@@ -411,24 +411,55 @@ export function shouldReplaceMonthlyBackup(
  * kind + blob key (`missingPhotos` on each volume row). The
  * new period may replace only when every photo it misses was
  * already missing from the stored period — no newly-missing
- * photo, whatever the counts. Legacy rows recorded only a
- * count (identity unknown): then only a complete new period
- * (nothing missing) may replace an incomplete legacy one. */
+ * photo, whatever the counts.
+ *
+ * Legacy rows (pre-0007, or pre-0008 rows whose identity was
+ * never recorded: `existingIdentityKnown=false`) recorded
+ * only a count. A complete new period always replaces. An
+ * incomplete new period replaces a legacy one only when it
+ * is strictly more complete by card count — equal counts
+ * keep the stored copy (the missing identities might
+ * differ), but a strictly smaller missing set unfreezes a
+ * legacy period instead of blocking every rebuild until the
+ * next month (2027-01-02 second residual review). Thumbnail
+ * identities never block: the thumbnail is a derived cache
+ * regenerated from the display photo on import. */
 export function shouldReplaceMonthlyBackupByIdentity(args: {
   existingMissing: readonly string[];
   existingMissingCount: number;
+  existingIdentityKnown?: boolean;
   hasExisting: boolean;
   newMissing: readonly string[];
 }): boolean {
   if (!args.hasExisting) return true;
-  if (args.newMissing.length === 0) return true;
-  if (args.existingMissing.length === 0) {
-    // Stored period was complete, or legacy count-only with
-    // unknown identity: any newly missing photo loses data.
-    return false;
+  const blocking = (list: readonly string[]) =>
+    list.filter((key) => !key.includes(":thumbnail:"));
+  const newBlocking = blocking(args.newMissing);
+  if (newBlocking.length === 0) return true;
+  const known =
+    args.existingIdentityKnown ??
+    (args.existingMissing.length > 0 || args.existingMissingCount === 0);
+  if (!known) {
+    return (
+      countMissingPhotoCards(newBlocking) < args.existingMissingCount
+    );
   }
-  const existing = new Set(args.existingMissing);
-  return args.newMissing.every((key) => existing.has(key));
+  const existing = new Set(blocking(args.existingMissing));
+  return newBlocking.every((key) => existing.has(key));
+}
+
+/** Distinct cards missing an original/display photo — the
+ * photosMissing caliber (cards, not files; thumbnails
+ * excluded as derived cache). */
+export function countMissingPhotoCards(
+  missing: readonly string[],
+): number {
+  const cards = new Set<string>();
+  for (const key of missing) {
+    if (key.includes(":thumbnail:")) continue;
+    cards.add(key.split(":")[0] ?? key);
+  }
+  return cards.size;
 }
 
 /** Parse a volume row's stored missing-photo identity list;

@@ -14,7 +14,8 @@ import { addQrQuietZone, buildVCard } from "./vcard";
 import { encodeQrUtf8, qrSvgPath, QR_MAX_PAYLOAD_BYTES } from "./qrCode";
 import { downloadFile, canShareFile, IMAGE_SHARE_TYPES, SVG_SHARE_TYPES, pickShareFile, isIOSDevice, isMobileDevice, safeFileBaseName, willShareFile, imageExtensionForType } from "./shareFile";
 import { type BackupPackage, type BackupPrepareResult, type ExportPhotoMode, backupFilename, backupSignature, buildBackupPackage } from "./backupPackage";
-import { type ImportCardPayload, type NormalizedImport, type PhotoExpect, MAX_IMPORT_CARDS, assertImportTextFileSize, IMPORT_BATCH_MAX_BYTES, parseVCardImport, normalizeImport, BackupJsonStreamParser, normalizeImportCard, imageUrlToBase64, planImportBatches, estimateZipCardBytes, estimateNormalizedCardBytes, photoExpectOf, hasPhotoExpect, textPhasePayload } from "./importParse";
+import { type ImportCardPayload, type NormalizedImport, type PhotoExpect, MAX_IMPORT_CARDS, assertImportTextFileSize, IMPORT_BATCH_MAX_BYTES, parseVCardImport,
+  decodeVCardBytes, isOversizedZipPhoto, normalizeImport, BackupJsonStreamParser, normalizeImportCard, imageUrlToBase64, planImportBatches, estimateZipCardBytes, estimateNormalizedCardBytes, photoExpectOf, hasPhotoExpect, textPhasePayload } from "./importParse";
 import { jsonByteLength } from "../../server/src/textBytes";
 import { base64ToUint8Array, formatFileSize, prepareImportImages } from "./backupPhoto";
 import { loadLocal, type ThemeMode, THEME_LABEL, applyThemeMode, loadThemeMode } from "./themeMode";
@@ -3249,14 +3250,22 @@ export function App() {
   // 續傳、佇列不可——攔截是提醒，不是禁止。beforeunload 在
   // 部分手機 webview 不觸發，屬盡力而為（既有「請勿關閉
   // 頁面」提示與續傳機制仍在）。
+  // Unified busy matrix (2027-01-02 second residual review:
+  // each guard listed a slightly different subset). Photo
+  // work blocks save/switch/leave; draft/remove block
+  // switching and page close the same way save does.
+  const photoWorkBusy =
+    correcting || rotating || applyingCrop || restoringPhoto ||
+    recognize.isPending;
   const workInProgress =
     importBusy ||
+    photoWorkBusy ||
+    draft.isPending ||
     scanQueueActiveCount(scanQueue) > 0 ||
     scanQueueCounts(scanQueue).failed > 0 ||
     backupPhase === "packing" ||
     backupPhase === "delivering" ||
     save.isPending ||
-    recognize.isPending ||
     (view === "edit" &&
       formMode === "manual" &&
       hasUnsavedDraft(fields, previewUrl !== null || pendingImage !== null)) ||
@@ -5260,19 +5269,41 @@ export function App() {
     // photo/fields must be the final previewed result. The save
     // buttons already disable on the same set; this guards the
     // programmatic paths (clear-draft) too.
-    if (
-      applyingCrop ||
-      restoringPhoto ||
-      correcting ||
-      recognize.isPending ||
-      rotating ||
-      savePreparingRef.current
-    )
-      return;
+    if (photoWorkBusy || savePreparingRef.current) return;
     // Over-limit prose (legacy rows load whole now) blocks the
     // save with a clear message instead of silently truncating
     // (2027-01-02 residual). Limits mirror server cardLimits.
     const overLimit: string[] = [];
+    // Short fields too (2027-01-02 second residual review):
+    // legacy over-limit values load whole, so saving must
+    // block with a message instead of truncating silently.
+    const shortFields: [string, string, number][] = [
+      ["姓名", fields.name, 401], ["姓", fields.surname, 200],
+      ["名", fields.givenName, 200], ["公司", fields.company, 200],
+      ["部門", fields.department, 200], ["職稱", fields.title, 200],
+      ["公司英文名稱", fields.companyEn, 200],
+      ["英文部門", fields.departmentEn, 200],
+      ["英文職稱", fields.titleEn, 200], ["統一編號", fields.taxId, 50],
+      ["街道地址", fields.streetAddress, 500],
+      ["郵遞區號", fields.postalCode, 20],
+      ["縣市", fields.city, 200], ["鄉鎮市區", fields.district, 200],
+      ["標籤", fields.category, 500],
+    ];
+    for (const [label, value, limit] of shortFields) {
+      if (value.length > limit) overLimit.push(label);
+    }
+    if (
+      fields.phones.some((e) => e.value.length > 200 || e.ext.length > 50) ||
+      fields.faxes.some((e) => e.value.length > 200 || e.ext.length > 50)
+    ) {
+      overLimit.push("電話／傳真");
+    }
+    if (
+      fields.emails.some((e) => e.value.length > 500) ||
+      fields.urls.some((e) => e.value.length > 500)
+    ) {
+      overLimit.push("Email／網站");
+    }
     if (fields.notes.length > 20_000) overLimit.push("備註");
     if (fields.background.length > 50_000) overLimit.push("背景資訊");
     if (!clearDraft && fields.emailSubject.length > 1_000)
@@ -6105,7 +6136,9 @@ export function App() {
         // 無 file.stream 的環境退回整檔解析。
         const normalized =
           kind === "vcf"
-            ? parseVCardImport(await file.text())
+            ? parseVCardImport(
+                decodeVCardBytes(new Uint8Array(await file.arrayBuffer())),
+              )
             : await parseBackupJsonStreaming(file);
         await importParsedCards(normalized);
       }
@@ -6242,25 +6275,54 @@ export function App() {
           entry && typeof entry === "object" && !Array.isArray(entry)
             ? { ...(entry as Record<string, unknown>) }
             : {};
+        // Oversized entries are reported from their declared
+        // size and never loaded whole just to be discarded.
+        const oversizedIssues: {
+          kind: "display" | "original";
+          reason: string;
+        }[] = [];
         if (photos?.original) {
-          record.originalImage = {
-            mimeType: photos.original.mimeType,
-            dataBase64: await stream.readPhotoBase64(photos.original),
-          };
+          if (isOversizedZipPhoto(photos.original.size)) {
+            oversizedIssues.push({
+              kind: "original",
+              reason: "原圖過大未匯入",
+            });
+          } else {
+            record.originalImage = {
+              mimeType: photos.original.mimeType,
+              dataBase64: await stream.readPhotoBase64(photos.original),
+            };
+          }
         }
         if (photos?.display) {
-          record.image = {
-            mimeType: photos.display.mimeType,
-            dataBase64: await stream.readPhotoBase64(photos.display),
-          };
+          if (isOversizedZipPhoto(photos.display.size)) {
+            oversizedIssues.push({
+              kind: "display",
+              reason: "顯示照片過大未匯入",
+            });
+          } else {
+            record.image = {
+              mimeType: photos.display.mimeType,
+              dataBase64: await stream.readPhotoBase64(photos.display),
+            };
+          }
         }
-        if (photos?.thumbnail) {
+        if (photos?.thumbnail && !isOversizedZipPhoto(photos.thumbnail.size, true)) {
           record.thumbnailImage = {
             mimeType: photos.thumbnail.mimeType,
             dataBase64: await stream.readPhotoBase64(photos.thumbnail),
           };
         }
         const normalized = normalizeImportCard(record);
+        if (oversizedIssues.length > 0) {
+          normalized.photoIssues = [
+            ...normalized.photoIssues,
+            ...oversizedIssues.filter(
+              (issue) =>
+                issue.kind === "original" || !normalized.originalImageBase64,
+            ),
+          ];
+        }
         const inline = inlinePhotos.get(index);
         return {
           ...normalized,
@@ -6551,8 +6613,22 @@ export function App() {
         previewUrl !== null || pendingImage !== null,
       );
     }
+    // Field-wise compare instead of stringifying the whole
+    // form (incl. long notes/background) on every render
+    // (2027-01-02 second residual review).
+    const scalarKeys = Object.keys(fields).filter(
+      (key) => !Array.isArray(fields[key as keyof FormFields]),
+    ) as (keyof FormFields)[];
+    const scalarsDiffer = scalarKeys.some(
+      (key) => fields[key] !== snapshot.fields[key],
+    );
+    const arraysDiffer = (["phones", "faxes", "emails", "urls"] as const).some(
+      (key) =>
+        JSON.stringify(fields[key]) !== JSON.stringify(snapshot.fields[key]),
+    );
     return (
-      JSON.stringify(fields) !== JSON.stringify(snapshot.fields) ||
+      scalarsDiffer ||
+      arraysDiffer ||
       previewUrl !== snapshot.previewUrl ||
       pendingImage !== snapshot.pendingImage ||
       photoRemoved !== snapshot.photoRemoved
@@ -6641,6 +6717,7 @@ export function App() {
       // the page — trigger a query, swipe to the next card, query
       // that one too.
       draft.isPending ? "draft" : "",
+      remove.isPending ? "remove" : "",
       recognize.isPending ? "recognize" : "",
       correcting ? "correcting" : "",
       rotating ? "rotating" : "",
@@ -8426,7 +8503,7 @@ export function App() {
           type="button"
           className={`${primaryBtnLg} flex-1`}
           onClick={handleSave}
-          disabled={save.isPending || correcting || recognize.isPending || rotating || applyingCrop || restoringPhoto}
+          disabled={save.isPending || photoWorkBusy}
         >
           {save.isPending ? <Loader2 size={22} className="animate-spin" /> : <Save size={22} />}
           {save.isPending ? "儲存中…" : applyingCrop ? "方向校正中…" : restoringPhoto ? "還原原圖中…" : cardFormSaveLabel(formMode)}
@@ -8435,7 +8512,7 @@ export function App() {
           type="button"
           className={secondaryBtnLg}
           onClick={cancelForm}
-          disabled={save.isPending || correcting || recognize.isPending || rotating || applyingCrop || restoringPhoto}
+          disabled={save.isPending || photoWorkBusy}
         >
           取消
         </button>
@@ -8454,7 +8531,7 @@ export function App() {
             ? backToManual
             : () => cancelEdit(formBackTarget)
       }
-      backDisabled={save.isPending || correcting || recognize.isPending || rotating || applyingCrop || restoringPhoto}
+      backDisabled={save.isPending || photoWorkBusy}
       headerAction={
         cardId ? (
           // 已儲存名片：標題行右側垃圾桶取代設定齒輪（2026-12-26

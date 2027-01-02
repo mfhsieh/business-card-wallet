@@ -4,7 +4,7 @@ import {
   phoneIdentityKey,
   toDisplayPhoneNumber,
 } from "./normalize";
-import { phoneEntry, faxEntry, contactEntry, cardFields, type CardFields, parseJsonArray } from "./cardSchema";
+import { storedPhoneEntry, storedFaxEntry, storedContactEntry, cardFields, type CardFields, parseJsonArray } from "./cardSchema";
 import { deriveCardFields } from "./deriveCard";
 import { type RecognizedFields } from "./recognize";
 
@@ -184,10 +184,10 @@ export function storedCardFields(row: StoredCardFieldsRow): CardFields {
   return deriveCardFields(
     {
       ...row,
-      phones: parseJsonArray(row.phones, z.array(phoneEntry)),
-      faxes: parseJsonArray(row.faxes, z.array(faxEntry)),
-      emails: parseJsonArray(row.emails, z.array(contactEntry)),
-      urls: parseJsonArray(row.urls, z.array(contactEntry)),
+      phones: parseJsonArray(row.phones, z.array(storedPhoneEntry)),
+      faxes: parseJsonArray(row.faxes, z.array(storedFaxEntry)),
+      emails: parseJsonArray(row.emails, z.array(storedContactEntry)),
+      urls: parseJsonArray(row.urls, z.array(storedContactEntry)),
     },
     { legacyDerived: true },
   );

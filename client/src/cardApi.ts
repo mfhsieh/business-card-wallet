@@ -37,6 +37,7 @@ type PagedResult<T extends { id: number }> = CardPage<T> & {
   hasMore: boolean;
   nextOffset: number;
   snapshotMaxId?: number;
+  snapshotStamp?: string;
 };
 
 // 抓全部頁並組裝核對：不一致（抓取途中資料變動）整批重抓，
@@ -44,11 +45,15 @@ type PagedResult<T extends { id: number }> = CardPage<T> & {
 // 既有的錯誤處理接手）。onFirstPage 只在第一個嘗試的第一頁
 // 回來時通知畫面先渲染，重抓時不重複通知。
 async function fetchAllPages<R extends PagedResult<{ id: number }>>(
-  fetchPage: (offset: number, snapshotMaxId: number | null) => Promise<R>,
+  fetchPage: (
+    offset: number,
+    snapshotMaxId: number | null,
+    snapshotStamp: string | null,
+  ) => Promise<R>,
   onFirstPage?: (first: R) => void,
 ): Promise<{ first: R; cards: R["cards"]; attempts: number }> {
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
-    const first = await fetchPage(0, null);
+    const first = await fetchPage(0, null, null);
     if (attempt === 1 && first.hasMore) onFirstPage?.(first);
     const offsets: number[] = [];
     for (
@@ -62,7 +67,11 @@ async function fetchAllPages<R extends PagedResult<{ id: number }>>(
       offsets.length > 0
         ? await Promise.all(
             offsets.map((offset) =>
-              fetchPage(offset, first.snapshotMaxId ?? null),
+              fetchPage(
+                offset,
+                first.snapshotMaxId ?? null,
+                first.snapshotStamp ?? null,
+              ),
             ),
           )
         : [];
@@ -77,13 +86,14 @@ export async function fetchAllCardSummaries(
   onFirstPage?: (first: SummariesResult) => void,
 ): Promise<SummariesResult> {
   const { first, cards } = await fetchAllPages(
-    (offset, snapshotMaxId) =>
+    (offset, snapshotMaxId, snapshotStamp) =>
       api.listCardSummaries({
         query: "",
         category: "",
         limit: PAGE_SIZE,
         offset,
         snapshotMaxId,
+        snapshotStamp,
       }),
     onFirstPage,
   );
@@ -93,13 +103,14 @@ export async function fetchAllCardSummaries(
 // 匯出備份與簽名核對用：取全部完整名片，不可只取第一頁；
 // 組裝經去重＋張數核對（見檔頭），不一致重抓、仍不符丟錯。
 export async function fetchAllCards(): Promise<CardsResult["cards"]> {
-  const { cards } = await fetchAllPages((offset, snapshotMaxId) =>
+  const { cards } = await fetchAllPages((offset, snapshotMaxId, snapshotStamp) =>
     api.listCards({
       query: "",
       category: "",
       limit: PAGE_SIZE,
       offset,
       snapshotMaxId,
+      snapshotStamp,
     }),
   );
   return cards;

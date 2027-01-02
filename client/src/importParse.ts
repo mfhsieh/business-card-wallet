@@ -187,6 +187,20 @@ export const IMPORT_BATCH_MAX_BYTES = 8 * 1024 * 1024;
 export const MAX_IMPORT_PHOTO_BASE64 = 9_000_000;
 export const MAX_IMPORT_THUMB_BASE64 = 1_400_000;
 
+/** Whether a zip photo entry's declared size already exceeds
+ * the base64 ceiling, so the caller can report and skip it
+ * WITHOUT loading the whole entry into memory first
+ * (2027-01-02 second residual review). */
+export function isOversizedZipPhoto(
+  sizeBytes: number,
+  thumbnail = false,
+): boolean {
+  const cap = thumbnail
+    ? MAX_IMPORT_THUMB_BASE64
+    : MAX_IMPORT_PHOTO_BASE64;
+  return 4 * Math.ceil(sizeBytes / 3) > cap;
+}
+
 /** Plan import batches as index groups: accumulate cards in
  * order until adding the next would pass the byte budget or the
  * count cap. Estimates are per-card request-payload bytes. */
@@ -399,7 +413,10 @@ export function splitTelExt(value: string): { number: string; ext: string } {
   return { number: vcardUnescape(value).trim(), ext: "" };
 }
 
-export function decodeQuotedPrintable(value: string): string {
+export function decodeQuotedPrintable(
+  value: string,
+  charset = "utf-8",
+): string {
   const bytes: number[] = [];
   for (let i = 0; i < value.length; i++) {
     const hex = value.slice(i + 1, i + 3);
@@ -410,7 +427,44 @@ export function decodeQuotedPrintable(value: string): string {
       bytes.push(value.charCodeAt(i) & 0xff);
     }
   }
-  return new TextDecoder("utf-8").decode(new Uint8Array(bytes));
+  return decodeWithCharset(new Uint8Array(bytes), charset);
+}
+
+// Charset-aware decoding (2027-01-02 second residual review:
+// a Big5 .vcf was decoded as UTF-8 and imported as mojibake
+// instead of erroring or decoding correctly). Unknown or
+// unsupported charsets fail loudly with a readable message.
+export function decodeWithCharset(
+  bytes: Uint8Array,
+  charset: string,
+): string {
+  const label = charset.trim().toLowerCase().replace(/_/g, "-");
+  const normalized =
+    label === "big-5" || label === "big5-hkscs" ? "big5" : label;
+  try {
+    return new TextDecoder(normalized).decode(bytes);
+  } catch {
+    throw new Error(
+      `檔案編碼（${charset}）不支援，無法匯入，請改以 UTF-8 匯出後再試。`,
+    );
+  }
+}
+
+/** Decode .vcf file bytes honouring a declared CHARSET
+ * (file-level, e.g. CHARSET=BIG5 on its lines) instead of
+ * assuming UTF-8. Per-line quoted-printable charsets are
+ * handled again in parseVCardImport. */
+export function decodeVCardBytes(bytes: Uint8Array): string {
+  const head = new TextDecoder("ascii").decode(bytes.slice(0, 65536));
+  const match = head.match(/CHARSET=([A-Za-z0-9._-]+)/i);
+  const charset = match?.[1] ?? "utf-8";
+  if (/^utf-?8$/i.test(charset)) {
+    return new TextDecoder("utf-8").decode(bytes);
+  }
+  // Non-UTF-8 file: decode the whole file with the declared
+  // charset so raw (non-QP) Big5 text reads correctly; QP
+  // payloads are ASCII and survive, then decode per line.
+  return decodeWithCharset(bytes, charset);
 }
 
 export type VCardLine = {
@@ -452,6 +506,7 @@ export function parseVCardImport(text: string): NormalizedImport[] {
       name = name.toUpperCase();
       const types: string[] = [];
       let quotedPrintable = false;
+      let charset = "utf-8";
       for (const segment of segments.slice(1)) {
         const eq = segment.indexOf("=");
         if (eq >= 0) {
@@ -466,13 +521,15 @@ export function parseVCardImport(text: string): NormalizedImport[] {
             paramValue.toUpperCase() === "QUOTED-PRINTABLE"
           ) {
             quotedPrintable = true;
+          } else if (key === "CHARSET") {
+            charset = paramValue;
           }
         } else if (segment.trim()) {
           // vCard 2.1 bare type tokens: TEL;WORK;VOICE:…
           types.push(segment.trim().toUpperCase());
         }
       }
-      if (quotedPrintable) value = decodeQuotedPrintable(value);
+      if (quotedPrintable) value = decodeQuotedPrintable(value, charset);
       if (name === "X-ABLABEL" && group) {
         // Apple wraps standard labels as _$!<label>!$_; custom
         // labels (客服專線） are plain.

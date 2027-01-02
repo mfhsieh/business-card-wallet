@@ -249,12 +249,38 @@ function applySenderField(
 // yet returns empty WITHOUT creating the row, so opening the space
 // on a fresh device first does not block the device that still
 // holds the old local values from migrating them later.
+function isEmptyProfile(profile: SenderProfileData): boolean {
+  return SENDER_FIELDS.every(
+    (field) =>
+      !profile.current[field] && profile.history[field].length === 0,
+  );
+}
+
 export async function loadSenderProfile(
   ctx: Ctx,
   legacy: SenderValues,
 ): Promise<SenderProfileData> {
   const row = await readSenderProfileRow(ctx);
-  if (row) return rowToSenderProfile(row);
+  if (row) {
+    const stored = rowToSenderProfile(row);
+    // An all-empty row (created by a signature-less draft
+    // before that path stopped inserting, or a cleared
+    // signature with pruned history) must not block legacy
+    // migration forever (2027-01-02 second residual review):
+    // seed it from legacy values when it holds nothing.
+    if (isEmptyProfile(stored)) {
+      const seeded = senderProfileFromLegacy(legacy);
+      if (!isEmptyProfile(seeded)) {
+        const db = ctx.db<typeof schema>();
+        await db
+          .update(schema.senderProfile)
+          .set(profileToRowValues(seeded, new Date()))
+          .where(eq(schema.senderProfile.id, 1));
+        return seeded;
+      }
+    }
+    return stored;
+  }
   const seeded = senderProfileFromLegacy(legacy);
   const hasLegacy = SENDER_FIELDS.some((field) => seeded.current[field]);
   if (!hasLegacy) return emptySenderProfile();
@@ -275,13 +301,25 @@ export async function saveSenderField(
 ): Promise<SenderProfileData> {
   const row = await readSenderProfileRow(ctx);
   if (row) {
-    const profile = applySenderField(
-      rowToSenderProfile(row),
-      field,
-      value,
-      commitHistory,
-    );
-    await updateSenderFieldColumns(ctx, profile, field);
+    const stored = rowToSenderProfile(row);
+    // Same empty-row legacy seeding as loadSenderProfile:
+    // an early edit on an empty row keeps the other fields'
+    // pending legacy values instead of losing them.
+    const base = isEmptyProfile(stored)
+      ? senderProfileFromLegacy(legacy)
+      : stored;
+    const profile = applySenderField(base, field, value, commitHistory);
+    if (base !== stored) {
+      // Persist the seeded legacy fields too, not just the
+      // edited column.
+      const db = ctx.db<typeof schema>();
+      await db
+        .update(schema.senderProfile)
+        .set(profileToRowValues(profile, new Date()))
+        .where(eq(schema.senderProfile.id, 1));
+    } else {
+      await updateSenderFieldColumns(ctx, profile, field);
+    }
     return profile;
   }
   const seeded = applySenderField(
@@ -363,6 +401,10 @@ export async function recordSenderValues(
       .where(eq(schema.senderProfile.id, 1));
     return profile;
   }
+  // A signature-less draft with no stored row creates no
+  // row at all: an empty singleton would block legacy
+  // migration on the device that still holds old values.
+  if (isEmptyProfile(profile)) return profile;
   const stored = await insertSenderProfileIfAbsent(ctx, profile);
   if (stored === profile) return stored;
   const merged = mergeSenderValues(stored, values);

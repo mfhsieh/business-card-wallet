@@ -50,6 +50,13 @@
       "when": 1798901272909,
       "tag": "0007_monthly_backup_missing_photo_identities",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "6",
+      "when": 1798904826728,
+      "tag": "0008_monthly_backup_missing_identity_known_and_index_drift",
+      "breakpoints": true
     }
   ]
 }

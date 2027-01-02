@@ -83,7 +83,20 @@ export function isCardPhotoBlobKey(blobKey: string): boolean {
  * directory, space.json declaring the typescript runtime and
  * a slug, blobs/objects present, app.db present. Returns the
  * real path; handlers use it for every join below. */
+// Successful validations are cached per input path: monthly
+// backup reads hundreds of photos through here, and
+// re-statting space.json/app.db/blobs for every photo is
+// pure overhead (2027-01-02 second residual review). A
+// failure is never cached, and carries a recognisable
+// message so callers can tell a systemic directory problem
+// apart from one missing photo instead of counting every
+// photo as missing (which froze backup replacement).
+const validatedSpaceDirs = new Map<string, string>();
+export const SPACE_DIR_INVALID_MESSAGE = "空間目錄驗證失敗。";
+
 export function validateSpaceDir(spaceDir: string): string {
+  const cached = validatedSpaceDirs.get(spaceDir);
+  if (cached) return cached;
   let real: string;
   try {
     real = realpathSync(spaceDir);
@@ -105,8 +118,9 @@ export function validateSpaceDir(spaceDir: string): string {
       throw new Error("no app.db");
     }
   } catch {
-    throw new Error("找不到檔案。");
+    throw new Error(SPACE_DIR_INVALID_MESSAGE);
   }
+  validatedSpaceDirs.set(spaceDir, real);
   return real;
 }
 
@@ -208,7 +222,13 @@ export const privilegedHandlers = definePrivilegedHandlers(privileged, {
     try {
       found = findObjectFile(validateSpaceDir(args.spaceDir), args.blobKey);
       size = statSync(found.objectPath).size;
-    } catch {
+    } catch (error) {
+      if (
+        error instanceof Error &&
+        error.message === SPACE_DIR_INVALID_MESSAGE
+      ) {
+        throw error;
+      }
       throw new Error("找不到這張名片的照片檔案。");
     }
     if (size > MAX_PHOTO_BYTES) {
@@ -273,7 +293,13 @@ export const privilegedHandlers = definePrivilegedHandlers(privileged, {
     try {
       found = findObjectFile(validateSpaceDir(args.spaceDir), args.blobKey);
       totalBytes = statSync(found.objectPath).size;
-    } catch {
+    } catch (error) {
+      if (
+        error instanceof Error &&
+        error.message === SPACE_DIR_INVALID_MESSAGE
+      ) {
+        throw error;
+      }
       throw new Error("找不到這份月備份檔案。");
     }
     if (args.offset >= totalBytes) {

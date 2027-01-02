@@ -16,6 +16,34 @@ import { nextTrapFocusIndex } from "./focusTrap";
 const FOCUSABLE_SELECTOR =
   'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
+// Dialog stack (2027-01-02 second residual review): with two
+// dialogs open, only the topmost handles Esc/Tab, and
+// everything outside it is inert (not just aria-modal), so
+// pointer/keyboard/AT cannot reach the page or the dialog
+// underneath. Inert is applied to siblings along the
+// ancestor chain and restored exactly on close.
+const dialogStack: symbol[] = [];
+
+function inertOutside(root: HTMLElement): () => void {
+  const touched: { el: HTMLElement; had: boolean }[] = [];
+  let node: HTMLElement | null = root;
+  while (node && node !== document.body) {
+    const parent: HTMLElement | null = node.parentElement;
+    if (!parent) break;
+    for (const sibling of Array.from(parent.children)) {
+      if (sibling === node || !(sibling instanceof HTMLElement)) continue;
+      touched.push({ el: sibling, had: sibling.hasAttribute("inert") });
+      sibling.setAttribute("inert", "");
+    }
+    node = parent;
+  }
+  return () => {
+    for (const { el, had } of touched) {
+      if (!had) el.removeAttribute("inert");
+    }
+  };
+}
+
 export function DialogShell({
   label,
   alert = false,
@@ -30,6 +58,21 @@ export function DialogShell({
   children: ReactNode;
 }) {
   const boxRef = useRef<HTMLDivElement>(null);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const idRef = useRef<symbol>(Symbol("dialog"));
+
+  useEffect(() => {
+    const id = idRef.current;
+    dialogStack.push(id);
+    const restoreInert = rootRef.current
+      ? inertOutside(rootRef.current)
+      : () => undefined;
+    return () => {
+      const at = dialogStack.indexOf(id);
+      if (at >= 0) dialogStack.splice(at, 1);
+      restoreInert();
+    };
+  }, []);
 
   useEffect(() => {
     const previouslyFocused =
@@ -44,6 +87,8 @@ export function DialogShell({
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      // Only the topmost dialog responds.
+      if (dialogStack[dialogStack.length - 1] !== idRef.current) return;
       if (e.key === "Escape") {
         if (!cancelDisabled) onCancel();
         return;
@@ -70,12 +115,18 @@ export function DialogShell({
 
   return (
     <div
+      ref={rootRef}
       role={alert ? "alertdialog" : "dialog"}
       aria-modal="true"
       aria-label={label}
       className="fixed inset-0 z-40 flex items-end justify-center bg-black/45 px-4 pb-safe sm:items-center"
       onClick={() => {
-        if (!cancelDisabled) onCancel();
+        if (
+          !cancelDisabled &&
+          dialogStack[dialogStack.length - 1] === idRef.current
+        ) {
+          onCancel();
+        }
       }}
     >
       <div

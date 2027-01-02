@@ -466,9 +466,17 @@ function isSidecarName(normalizedName: string): boolean {
 // resolves its photo references relative to that folder, not the
 // zip root; two backups zipped side by side are ambiguous and
 // fail instead of silently restoring one of them.
+function isDataJsonName(name: string): boolean {
+  // Case-insensitive (2027-01-02 second residual review: a
+  // backup re-zipped on a case-insensitive filesystem may
+  // carry DATA.JSON).
+  const lower = name.toLowerCase();
+  return lower === "data.json" || lower.endsWith("/data.json");
+}
+
 function pickDataJsonName(names: string[]): { dataName: string; prefix: string } {
   const candidates = names
-    .filter((name) => name === "data.json" || name.endsWith("/data.json"))
+    .filter((name) => isDataJsonName(name))
     .sort(
       (a, b) =>
         a.split("/").length - b.split("/").length || a.length - b.length,
@@ -489,6 +497,8 @@ function pickDataJsonName(names: string[]): { dataName: string; prefix: string }
     dataName,
     prefix: dataName.slice(0, dataName.length - "data.json".length),
   };
+  // (prefix length uses the canonical name length; the
+  // actual basename has the same length in any case.)
 }
 
 // Photo reference resolution (code review 2026-12-26): accept
@@ -526,9 +536,19 @@ function resolvePhotoName(
     if (names.has(candidate)) return candidate;
   }
   const base = ref.split("/").pop() ?? ref;
-  const matches = [...names].filter(
+  let matches = [...names].filter(
     (name) => name !== dataName && name.split("/").pop() === base,
   );
+  if (matches.length === 0) {
+    // Case-insensitive filename fallback (re-zipped on a
+    // case-insensitive filesystem), unique match only.
+    const lowerBase = base.toLowerCase();
+    matches = [...names].filter(
+      (name) =>
+        name !== dataName &&
+        (name.split("/").pop() ?? "").toLowerCase() === lowerBase,
+    );
+  }
   if (matches.length === 1) return matches[0] as string;
   if (matches.length > 1) {
     throw new Error(
@@ -608,10 +628,8 @@ export async function resolveZipBackupDeep(
   depth = 0,
   spentBytes = 0,
 ): Promise<unknown> {
-  const hasData = [...files.keys()].some(
-    (name) =>
-      name.replace(/\\/g, "/") === "data.json" ||
-      name.replace(/\\/g, "/").endsWith("/data.json"),
+  const hasData = [...files.keys()].some((name) =>
+    isDataJsonName(name.replace(/\\/g, "/")),
   );
   if (hasData || depth >= 3) return resolveZipBackup(files);
   const innerName = [...files.keys()]
@@ -711,9 +729,7 @@ async function openZipBackupLevel(
     normalized.set(name, entry);
   }
   const names = [...normalized.keys()];
-  const hasData = names.some(
-    (name) => name === "data.json" || name.endsWith("/data.json"),
-  );
+  const hasData = names.some((name) => isDataJsonName(name));
   if (!hasData && depth < 3) {
     const innerName = names
       .filter((name) => name.toLowerCase().endsWith(".zip"))

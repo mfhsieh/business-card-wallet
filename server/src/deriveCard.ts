@@ -22,7 +22,7 @@ import {
   toStoredPhoneNumber,
 } from "./normalize";
 import { normalizeCategory } from "./tags";
-import { ADDRESS_LIMIT, NAME_LIMIT, NOTES_LIMIT, BACKGROUND_LIMIT, EMAIL_SUBJECT_LIMIT, EMAIL_BODY_LIMIT, phoneEntry, faxEntry, contactEntry, cardFields, type CardFields, cropQuadSchema, cardOut, type CardRow, parseJsonArray, parseStoredSources, safeJson } from "./cardSchema";
+import { ADDRESS_LIMIT, NAME_LIMIT, NOTES_LIMIT, BACKGROUND_LIMIT, EMAIL_SUBJECT_LIMIT, EMAIL_BODY_LIMIT, storedPhoneEntry, storedFaxEntry, storedContactEntry, cardFields, type CardFields, cropQuadSchema, cardOut, type CardRow, parseJsonArray, parseStoredSources, safeJson } from "./cardSchema";
 
 /** Stored row → derived card fields, without photo URLs.
  * toCardOut adds the blob URLs for the client; the monthly
@@ -38,10 +38,10 @@ export function deriveStoredCard(row: CardRow) {
   const fields = deriveCardFields(
     {
       ...row,
-      phones: parseJsonArray(row.phones, z.array(phoneEntry)),
-      faxes: parseJsonArray(row.faxes, z.array(faxEntry)),
-      emails: parseJsonArray(row.emails, z.array(contactEntry)),
-      urls: parseJsonArray(row.urls, z.array(contactEntry)),
+      phones: parseJsonArray(row.phones, z.array(storedPhoneEntry)),
+      faxes: parseJsonArray(row.faxes, z.array(storedFaxEntry)),
+      emails: parseJsonArray(row.emails, z.array(storedContactEntry)),
+      urls: parseJsonArray(row.urls, z.array(storedContactEntry)),
     },
     // Stored rows may predate the typed arrays; rebuild those from
     // the derived copies. Rows saved after the clear-fields fix
@@ -475,7 +475,13 @@ export function deriveCardFields(
     f.country = "台灣";
   }
   composeAddress(f);
-  enforceCardInvariants(f);
+  // preserveProse (read-back) also preserves over-limit short
+  // fields and entry values whole (2027-01-02 second residual
+  // review: only prose was preserved, a legacy company/name
+  // over 200 chars was truncated on load and written back on
+  // the next save). The client blocks saving over-limit
+  // fields; cardOut caps are generous for every field.
+  enforceCardInvariants(f, options.preserveProse ?? false);
   // Prose fields truncate to the storage limits on write paths
   // (save/import/inference), so an overlong value can never
   // fail validation. Read-back (preserveProse) keeps the
@@ -566,17 +572,22 @@ function capEntries<T extends { type: string }>(entries: T[]): T[] {
     .slice(0, ENTRY_LIMIT);
 }
 
-export function enforceCardInvariants(f: CardFields): void {
-  f.phones = capEntries(
+export function enforceCardInvariants(
+  f: CardFields,
+  preserveOverlong = false,
+): void {
+  const cap = <T extends { type: string }>(entries: T[]): T[] =>
+    preserveOverlong ? entries : capEntries(entries);
+  f.phones = cap(
     dedupeEntries(f.phones, (p) => `${phoneIdentityKey(p.value)}|${p.ext.trim()}`),
   );
-  f.faxes = capEntries(
+  f.faxes = cap(
     dedupeEntries(f.faxes, (p) => `${phoneIdentityKey(p.value)}|${p.ext.trim()}`),
   );
-  f.emails = capEntries(
+  f.emails = cap(
     dedupeEntries(f.emails, (e) => e.value.trim().toLowerCase()),
   );
-  f.urls = capEntries(
+  f.urls = cap(
     dedupeEntries(f.urls, (u) => u.value.trim().toLowerCase().replace(/\/$/, "")),
   );
   // Derived copies follow the capped arrays, never a dropped entry.
@@ -585,6 +596,10 @@ export function enforceCardInvariants(f: CardFields): void {
   f.fax = f.faxes[0]?.value ?? "";
   f.email = f.emails[0]?.value ?? "";
   f.website = f.urls[0]?.value ?? "";
+  if (preserveOverlong) {
+    f.category = normalizeCategory(f.category);
+    return;
+  }
   const short = (value: string) => value.slice(0, 200);
   f.name = f.name.slice(0, NAME_LIMIT);
   f.surname = short(f.surname);

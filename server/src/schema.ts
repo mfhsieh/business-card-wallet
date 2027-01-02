@@ -1,8 +1,10 @@
+import { sql } from "drizzle-orm";
 import {
   index,
   integer,
   sqliteTable,
   text,
+  unique,
   uniqueIndex,
 } from "drizzle-orm/sqlite-core";
 
@@ -177,7 +179,7 @@ export const cards = sqliteTable("cards", {
   // re-verifies within the backup's time budget.
   slimPlanCache: text("slim_plan_cache").notNull().default(""),
   // 預先準備的本機搜尋索引 (2027-01-02 user「預先準備索引：
-  // 存成欄位，異動時更新」, after load timing on a few hundred cards
+  // 存成欄位，異動時更新」, after load timing on 440 cards
   // showed server-side index assembly at 946 ms summed across
   // pages / 271 ms slowest page on every open): searchText is
   // the field text and backgroundText the background summary,
@@ -211,7 +213,13 @@ export const cards = sqliteTable("cards", {
   // 模型與資料庫不一致，未來產生 migration 時會誤判）：
   // saveRequestId 冪等鍵唯一，null 不受限。
   uniqueIndex("cards_save_request_id_unique").on(table.saveRequestId),
-  index("cards_created_at_id_idx").on(table.createdAt, table.id),
+  // DESC 與 migration 0005 一致（2027-01-02 第二次殘餘
+  // 審查：schema 宣告 ASC 與實際索引漂移，未來產
+  // migration 會誤判）。
+  index("cards_created_at_id_idx").on(
+    sql`${table.createdAt} desc`,
+    sql`${table.id} desc`,
+  ),
   index("cards_bg_research_status_idx").on(table.backgroundResearchStatus),
   index("cards_category_idx").on(table.category),
   index("cards_search_index_version_idx").on(table.searchIndexVersion),
@@ -241,11 +249,17 @@ export const monthlyBackups = sqliteTable("monthly_backups", {
   // "cardId:kind:blobKey" (2027-01-02 review residual H2:
   // comparing counts alone let an equal-count rebuild missing
   // different photos replace the stored period). Every missing
-  // file counts (original/display/thumbnail separately).
-  // "[]" on legacy rows = identity unknown; replacement then
-  // requires a complete new period. See monthlyBackup.ts
-  // shouldReplaceMonthlyBackupByIdentity.
+  // file is identified (original/display; thumbnails are
+  // derived cache and never block replacement).
+  // missingPhotosKnown distinguishes "recorded, none
+  // missing" from legacy rows whose identity was never
+  // recorded (migration 0008 backfills known=1 where
+  // photos_missing=0, i.e. provably complete). See
+  // monthlyBackup.ts shouldReplaceMonthlyBackupByIdentity.
   missingPhotos: text("missing_photos").notNull().default("[]"),
+  missingPhotosKnown: integer("missing_photos_known")
+    .notNull()
+    .default(0),
   // SHA-256 (hex) of the stored zip, recorded at create time so
   // the client can verify the assembled download is exactly the
   // recorded snapshot (2026-12-27 code review P1: chunked
@@ -257,13 +271,14 @@ export const monthlyBackups = sqliteTable("monthly_backups", {
     .notNull()
     .$defaultFn(() => new Date()),
 }, (table) => [
-  // 與 migration 0003 的 UNIQUE (month_key, volume_index)
-  // 一致（同上，schema 宣告補齊）：同一期同一卷只有一列，
-  // 月底重跑／補跑以取代而非新增處理。
-  uniqueIndex("monthly_backups_month_volume_unique").on(
-    table.monthKey,
-    table.volumeIndex,
-  ),
+  // 與 migration 0003 的表級 UNIQUE (month_key,
+  // volume_index) 約束一致：同一期同一卷只有一列，月底
+  // 重跑／補跑以取代而非新增處理。宣告為 unique 約束
+  // 而非 uniqueIndex——實際資料庫只有約束的 autoindex，
+  // migration 0005 另建的同欄 named unique index 是重複
+  // 索引，migration 0008 已刪除（2027-01-02 第二次殘餘
+  // 審查 schema 索引漂移）。
+  unique().on(table.monthKey, table.volumeIndex),
 ]);
 
 // Server-side navigation state (2026-12-26): where the user left

@@ -175,6 +175,27 @@ export function backgroundStaleAfterSave(args: {
   );
 }
 
+/** Identity edited while research is in flight: the query is
+ * superseded (marker advances, late write-back ignored) AND
+ * the existing substantive background no longer matches the
+ * edited identity, so it must read "stale", not idle-current
+ * (2027-01-02 second residual review). Editing the
+ * background text itself in the same save clears this. */
+export function backgroundStaleOnSupersede(args: {
+  before: ResearchIdentityFields;
+  after: ResearchIdentityFields;
+  hasSubstantiveBackground: boolean;
+}): boolean {
+  if (!args.hasSubstantiveBackground) return false;
+  if (args.before.background.trim() !== args.after.background.trim()) {
+    return false;
+  }
+  return researchSupersededByFieldChange(
+    { ...args.before, background: "" },
+    { ...args.after, background: "" },
+  );
+}
+
 /** Race a promise against a deadline (background-research
  * total budget, review low item): resolves to the fallback
  * on timeout instead of waiting unboundedly. The underlying

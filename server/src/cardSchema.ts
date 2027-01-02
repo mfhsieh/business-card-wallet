@@ -186,11 +186,45 @@ export const cropQuadSchema = z
   .length(4)
   .refine(isValidCropQuad, "裁切範圍不正確。");
 
+const generousText = z.string().max(100_000);
+// Read-back entry schemas: over-limit stored values load
+// whole instead of being dropped by parseJsonArray salvage.
+export const storedPhoneEntry = phoneEntry.extend({
+  value: generousText,
+  ext: z.string().max(10_000).default(""),
+});
+export const storedFaxEntry = faxEntry.extend({
+  value: generousText,
+  ext: z.string().max(10_000).default(""),
+});
+export const storedContactEntry = contactEntry.extend({
+  value: generousText,
+});
 export const cardOut = cardFields.extend({
-  // Read-back prose caps are generous (not the storage limits):
-  // a legacy row longer than today's limits must still load
-  // whole so the user can see and trim it; saveCard's request
-  // schema keeps the storage limits (2027-01-02 residual).
+  // Read-back caps are generous for EVERY field (not the
+  // storage limits): a legacy row longer than today's limits
+  // — prose or short fields alike — must still load whole so
+  // the user can see and trim it; saveCard's request schema
+  // keeps the storage limits and the client blocks saving
+  // over-limit fields (2027-01-02 residuals).
+  name: generousText, surname: generousText, givenName: generousText,
+  middleName: generousText, namePrefix: generousText,
+  nameSuffix: generousText, nameEn: generousText,
+  surnameEn: generousText, givenNameEn: generousText,
+  company: generousText, department: generousText,
+  title: generousText, companyEn: generousText,
+  departmentEn: generousText, titleEn: generousText,
+  taxId: generousText, mobile: generousText, phone: generousText,
+  fax: generousText, email: generousText, website: generousText,
+  address: generousText, poBox: generousText,
+  extendedAddress: generousText, streetAddress: generousText,
+  postalCode: generousText, city: generousText,
+  district: generousText, country: generousText,
+  category: generousText,
+  phones: z.array(storedPhoneEntry).max(100),
+  faxes: z.array(storedFaxEntry).max(100),
+  emails: z.array(storedContactEntry).max(100),
+  urls: z.array(storedContactEntry).max(100),
   notes: z.string().max(1_000_000),
   background: z.string().max(1_000_000),
   emailSubject: z.string().max(100_000),

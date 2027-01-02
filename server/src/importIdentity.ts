@@ -15,6 +15,12 @@ const norm = (s: string) =>
     .replace(/臺/g, "台")
     .replace(/[\s-]/g, "")
     .toLowerCase();
+// Email/URL identity keeps hyphens (2027-01-02 second residual
+// review): a-b@example.com and ab@example.com are different
+// mailboxes, and hyphenated domains/paths differ too. Only
+// whitespace and case fold for contact values.
+const normContact = (s: string) =>
+  s.normalize("NFKC").replace(/\s/g, "").toLowerCase();
 const sortedJoin = (values: string[]) => [...values].sort().join(",");
 
 /** Duplicate = the same CARD, not the same person: 名片以張
@@ -53,7 +59,7 @@ export function cardIdentityKey(f: CardFields): string {
     norm(f.title),
     norm(f.titleEn),
     norm(f.taxId),
-    sortedJoin(f.emails.map((entry) => norm(entry.value))),
+    sortedJoin(f.emails.map((entry) => normContact(entry.value))),
     sortedJoin(
       f.phones.map(
         (entry) =>
@@ -65,7 +71,7 @@ export function cardIdentityKey(f: CardFields): string {
         (entry) => `${phoneIdentityKey(entry.value)}:${norm(entry.ext)}`,
       ),
     ),
-    sortedJoin(f.urls.map((entry) => norm(entry.value))),
+    sortedJoin(f.urls.map((entry) => normContact(entry.value))),
     norm(f.poBox),
     norm(f.extendedAddress),
     norm(f.streetAddress),
@@ -111,7 +117,7 @@ function contactKeys(
       .filter((entry) => entry.value.trim())
       .map(
         (entry) =>
-          `${entry.type}:${phoneLike ? phoneIdentityKey(entry.value) : norm(entry.value)}:${norm(entry.ext ?? "")}`,
+          `${entry.type}:${phoneLike ? phoneIdentityKey(entry.value) : normContact(entry.value)}:${norm(entry.ext ?? "")}`,
       ),
   );
 }
@@ -137,6 +143,9 @@ function contactsCompatible(
 function hasStrongContactAnchor(a: CardFields, b: CardFields): boolean {
   const intersects = (left: Set<string>, right: Set<string>) =>
     [...left].some((key) => right.has(key));
+  // taxId deliberately excluded (2027-01-02 second residual
+  // review): it identifies the company, not this card — every
+  // colleague's card shares it, so it cannot anchor a merge.
   return (
     intersects(contactKeys(a.emails, false), contactKeys(b.emails, false)) ||
     intersects(
@@ -150,8 +159,7 @@ function hasStrongContactAnchor(a: CardFields, b: CardFields): boolean {
           .filter((entry) => entry.type === "cell")
           .map((entry) => phoneIdentityKey(entry.value)),
       ),
-    ) ||
-    (a.taxId.trim() !== "" && norm(a.taxId) === norm(b.taxId))
+    )
   );
 }
 
@@ -160,7 +168,7 @@ function hasStrongContactAnchor(a: CardFields, b: CardFields): boolean {
  * printed identity field present on both sides must agree, and
  * contact arrays present on both sides must overlap. A name
  * anchor is always required; when company is missing on one
- * side, an exact email/mobile/tax-id anchor is also required.
+ * side, an exact email/mobile anchor is also required.
  * This lets duplicate import fill missing fields without
  * merging a same person's genuinely different card. */
 export function isCompatibleCardIdentity(
@@ -211,10 +219,11 @@ export function isCompatibleCardIdentity(
     "departmentEn",
     "titleEn",
     "streetAddress",
-    "district",
-    "city",
-    "postalCode",
   ] as const;
+  // city/district/postalCode deliberately excluded: same-name
+  // colleagues in the same city are common, so a shared city
+  // or postal code is not corroboration (second residual
+  // review). Street address (with house number) stays.
   return corroborating.some(
     (key) =>
       norm(existing[key]) !== "" &&

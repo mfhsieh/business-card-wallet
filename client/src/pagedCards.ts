@@ -14,6 +14,10 @@
 export type CardPage<T extends { id: number }> = {
   cards: T[];
   filteredTotal: number;
+  // Server snapshot stamp (count/id-sum/version-sum/
+  // max-updatedAt within the snapshot): a delete or edit
+  // mid-assembly changes it even when totals cancel out.
+  snapshotStamp?: string;
 };
 
 // 組裝多頁名片：一致回完整清單（已去重），不一致回 null。
@@ -30,6 +34,12 @@ export function assemblePagedCards<T extends { id: number }>(
     // 抓取途中總數變了：名片有新增／刪除，頁面邊界已位移，
     // 這批組裝不可信（即使去重後張數剛好對上也一樣）。
     if (page.filteredTotal !== total) return null;
+    if (
+      first.snapshotStamp !== undefined &&
+      page.snapshotStamp !== first.snapshotStamp
+    ) {
+      return null;
+    }
     for (const card of page.cards) {
       if (seen.has(card.id)) continue;
       seen.add(card.id);

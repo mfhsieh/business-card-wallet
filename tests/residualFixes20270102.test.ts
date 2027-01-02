@@ -83,11 +83,24 @@ describe("H2 monthly backup missing-photo identity", () => {
       }),
     ).toBe(true);
   });
-  test("legacy count-only existing requires a complete new backup", () => {
+  test("legacy count-only: strictly more complete replaces, equal keeps", () => {
+    // Second residual review: requiring a complete new
+    // backup froze legacy periods. Strictly fewer missing
+    // cards unfreezes; equal counts keep the stored copy.
     expect(
       shouldReplaceMonthlyBackupByIdentity({
         existingMissing: [],
         existingMissingCount: 2,
+        existingIdentityKnown: false,
+        hasExisting: true,
+        newMissing: ["1:display:cards/a.jpg"],
+      }),
+    ).toBe(true);
+    expect(
+      shouldReplaceMonthlyBackupByIdentity({
+        existingMissing: [],
+        existingMissingCount: 1,
+        existingIdentityKnown: false,
         hasExisting: true,
         newMissing: ["1:display:cards/a.jpg"],
       }),
@@ -177,7 +190,7 @@ describe("M2 import identity tightening", () => {
     const existing = baseCard();
     const incoming = baseCard();
     incoming.phones = [
-      { type: "cell", value: "+886912345679", ext: "" },
+      { type: "cell", value: "+886987654321", ext: "" },
       { type: "work", value: "+886223456789", ext: "123" },
     ];
     incoming.emails = [{ type: "work", value: "other@example.com" }];

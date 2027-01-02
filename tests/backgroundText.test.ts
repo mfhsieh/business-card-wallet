@@ -133,11 +133,22 @@ describe("isCorroboratedPersonHit", () => {
         department: "數位金融發展處",
       }),
     ).toBe(false);
+    // Generic department + generic title still does not
+    // corroborate (second residual review M11).
     expect(
       isCorroboratedPersonHit({
         ...base,
         deptHit: true,
         department: "資訊部",
+        titleHit: true,
+      }),
+    ).toBe(false);
+    // Specific department + title together does.
+    expect(
+      isCorroboratedPersonHit({
+        ...base,
+        deptHit: true,
+        department: "數位金融發展處",
         titleHit: true,
       }),
     ).toBe(true);

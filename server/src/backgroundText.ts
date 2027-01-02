@@ -212,12 +212,12 @@ export function isCorroboratedPersonHit(hit: {
   const specificTitle =
     hit.titleHit && title.length >= 3 && !GENERIC_TITLES.has(title);
   if (specificTitle) return true;
-  if (!hit.deptHit) return false;
-  // Department alone never corroborates (M11 residual): even a
-  // specific unit name (資訊安全處) exists in many
-  // organisations, so a same-name person there is not this
-  // person. It counts only together with a title hit; a
-  // specific title already returned above, so this is the
-  // generic-title + department combination.
-  return hit.titleHit;
+  if (!hit.deptHit || !hit.titleHit) return false;
+  // Department alone never corroborates (M11 residual), and a
+  // generic department + generic title （資訊部＋經理） is just
+  // as common: that combination must not corroborate either
+  // (2027-01-02 second residual review). Only a specific
+  // department together with a title hit counts here; a
+  // specific title already returned above.
+  return isSpecificDepartment(hit.department ?? "");
 }

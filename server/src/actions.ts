@@ -39,7 +39,7 @@ import {
   findUniqueCompatibleCard,
   mergeMissingCardFields,
 } from "./importIdentity";
-import { type ImportPhotoIssue, type SanitizedImportCard, sanitizeImportCard, importCardLabel, estimateImportPayloadChars, IMPORT_BATCH_MAX_PAYLOAD_CHARS, IMPORT_BATCH_TIME_BUDGET_MS } from "./importSanitize";
+import { type ImportPhotoIssue, type SanitizedImportCard, sanitizeImportCard, importCardLabel, estimateImportPayloadBytes, IMPORT_BATCH_MAX_PAYLOAD_BYTES, IMPORT_BATCH_TIME_BUDGET_MS } from "./importSanitize";
 import {
   fitBackground,
   hasSubstantivePersonBackground,
@@ -53,6 +53,7 @@ import {
   isStaleResearch,
   isSupersededWrite,
   backgroundStaleAfterSave,
+  backgroundStaleOnSupersede,
   researchSupersededByFieldChange,
   withTimeout,
   supersedingResearchMarker,
@@ -92,6 +93,7 @@ import {
   selectOrphanBackupBlobKeys,
   serializeSlimPlanCache,
   parseMissingPhotos,
+  countMissingPhotoCards,
   shouldReplaceMonthlyBackupByIdentity,
   slimPlanCacheKey,
   taipeiDateParts,
@@ -326,6 +328,7 @@ export const Actions = {
         hasMore,
         nextOffset,
         snapshotMaxId,
+        snapshotStamp,
       } = await loadFilteredPage(ctx, args);
       const page = await fetchFullCardsByIds(ctx, pageIds);
       return {
@@ -336,6 +339,7 @@ export const Actions = {
         hasMore,
         nextOffset,
         snapshotMaxId,
+        snapshotStamp,
       };
     },
   }),
@@ -362,6 +366,7 @@ export const Actions = {
       let hasMore: boolean;
       let nextOffset: number;
       let snapshotMaxId: number;
+      let snapshotStamp: string;
       if (fast) {
         ({
           page,
@@ -371,12 +376,14 @@ export const Actions = {
           hasMore,
           nextOffset,
           snapshotMaxId,
+          snapshotStamp,
         } = fast);
       } else {
         const loaded = await loadFilteredPage(ctx, args);
         categories = loaded.categories;
         total = loaded.total;
-        ({ filteredTotal, hasMore, nextOffset, snapshotMaxId } = loaded);
+        ({ filteredTotal, hasMore, nextOffset, snapshotMaxId, snapshotStamp } =
+          loaded);
         page = await fetchSummaryCardsByIds(ctx, loaded.pageIds);
         // 只篩標籤（無關鍵字）時 loadFilteredPage 不回填
         // 索引；本頁摘要要帶索引文字，補齊本頁舊列。
@@ -480,6 +487,7 @@ export const Actions = {
         hasMore,
         nextOffset,
         snapshotMaxId,
+        snapshotStamp,
       };
     },
   }),
@@ -1833,7 +1841,14 @@ export const Actions = {
             ? isResearchInFlight(existing.backgroundResearchStatus) &&
               researchSupersededByFieldChange(beforeFields, f)
               ? {
-                  backgroundResearchStatus: "",
+                  backgroundResearchStatus: backgroundStaleOnSupersede({
+                    before: beforeFields,
+                    after: f,
+                    hasSubstantiveBackground:
+                      hasSubstantivePersonBackground(f.background),
+                  })
+                    ? "stale"
+                    : "",
                   backgroundResearchStartedAt: supersedingResearchMarker(
                     existing.backgroundResearchStartedAt,
                     now,
@@ -2282,8 +2297,8 @@ export const Actions = {
     async handler(ctx, args) {
       assertOwner(ctx);
       if (
-        estimateImportPayloadChars(args.cards) >
-        IMPORT_BATCH_MAX_PAYLOAD_CHARS
+        estimateImportPayloadBytes(args.cards) >
+        IMPORT_BATCH_MAX_PAYLOAD_BYTES
       ) {
         throw new Error(
           "本批匯入資料過大，請分批匯入；已匯入的名片不會重複建立。",
@@ -2617,7 +2632,16 @@ export const Actions = {
             );
           }
         }
-        if (needsDisplay && item.imageBase64) {
+        // Intra-card budget check (M7 residual: the 90s
+        // budget was only checked between cards, so one
+        // card's photo decode/validate/store chain could run
+        // far past it). Remaining photos stay pending and a
+        // re-import resumes them.
+        const overBudget = () =>
+          Date.now() - importStartedAt > IMPORT_BATCH_TIME_BUDGET_MS;
+        if (needsDisplay && item.imageBase64 && overBudget()) {
+          failures.push("本批處理時間已達上限，請重新匯入同一檔案續傳");
+        } else if (needsDisplay && item.imageBase64) {
           try {
             target.imageBlobKey = await storeImportPhoto(
               target,
@@ -2879,14 +2903,10 @@ export const Actions = {
               fieldFilled = true;
               filledFields.push("background");
             }
-            if (fieldFilled) {
-              mergedDetails.push({
-                index,
-                label,
-                cardId: duplicate.id,
-                filledFields,
-              });
-            }
+            // mergedDetails is recorded only AFTER the
+            // conditional update lands (2027-01-02 second
+            // residual review: pushing before it claimed a
+            // merge that a concurrent edit then rejected).
             // Text phase: no photo bytes travel, so canFill is
             // about the declaration instead — a duplicate still
             // owed a photo is marked pending and reported in
@@ -2938,7 +2958,14 @@ export const Actions = {
                 backgroundSources: JSON.stringify(mergedSources),
                 ...(researchMarker
                   ? {
-                      backgroundResearchStatus: "",
+                      backgroundResearchStatus: backgroundStaleOnSupersede({
+                        before: duplicate.fields,
+                        after: derived,
+                        hasSubstantiveBackground:
+                          hasSubstantivePersonBackground(derived.background),
+                      })
+                        ? "stale"
+                        : "",
                       backgroundResearchStartedAt: researchMarker,
                     }
                   : staleBackground
@@ -2946,7 +2973,15 @@ export const Actions = {
                     : {}),
               });
               if (researchMarker) {
-                duplicate.backgroundResearchStatus = "";
+                duplicate.backgroundResearchStatus =
+                  backgroundStaleOnSupersede({
+                    before: duplicate.fields,
+                    after: derived,
+                    hasSubstantiveBackground:
+                      hasSubstantivePersonBackground(derived.background),
+                  })
+                    ? "stale"
+                    : "";
                 duplicate.backgroundResearchStartedAt = researchMarker;
               } else if (staleBackground) {
                 duplicate.backgroundResearchStatus = "stale";
@@ -2955,6 +2990,12 @@ export const Actions = {
               duplicate.backgroundSources = mergedSources;
               seen.set(cardIdentityKey(derived), duplicate);
               fieldsRestored++;
+              mergedDetails.push({
+                index,
+                label,
+                cardId: duplicate.id,
+                filledFields: [...filledFields],
+              });
             }
             if (args.phase === "text") {
               await syncPhotoPending(duplicate, item, index);
@@ -3556,7 +3597,7 @@ export const Actions = {
             "查詢要求（人物優先）：",
             "1. 用繁體中文搜尋（language_code zh），至少試多組查詢：姓名+公司、姓名+部門/職稱、姓名+公司+簡介/經歷、姓名+演講/專訪、英文姓名+公司（如有）、官網簡介頁（首長/主管簡介、團隊頁）。",
             "2. 官方網站、新聞、演講/論壇簡介優先；打開最相關的頁面讀全文，不要只看搜尋摘要。",
-            "3. 身分核對：姓名相同且公司、部門或職稱對得上才算本人；同名他人（公司完全不同）不要寫入。同公司但職務不同、或只有較早的紀錄（例如舊分行負責人、年報經理人名單未列現職），仍是本人線索：寫出查到的紀錄並註明時間、現職未見公開紀錄之類的落差，不要因此寫查無（2026-12-26 某名片：年報資訊處處長列另一人，深入查詢判查無，舊背景被保護邏輯保留並誤標失敗）。",
+            "3. 身分核對：姓名相同且公司對得上（或出自該公司／機關官方網站、或具體職稱對得上）才算本人；只有部門或常見職稱（如資訊部、經理）對得上不算佐證，同名同部門同常見職稱仍可能是他人；同名他人（公司完全不同）不要寫入。同公司但職務不同、或只有較早的紀錄（例如舊分行負責人、年報經理人名單未列現職），仍是本人線索：寫出查到的紀錄並註明時間、現職未見公開紀錄之類的落差，不要因此寫查無（2026-12-26 某名片：年報資訊處處長列另一人，深入查詢判查無，舊背景被保護邏輯保留並誤標失敗）。",
             "4. 確實多組查詢都查不到本人資料，才寫查無；不要因為資料少就寫查無，查到多少寫多少。查到現職佐證後再往下查歷任職務與學經歷，不要只寫出席名單就結束。",
             "",
             "寫回格式（繁體中文）：",
@@ -3707,7 +3748,7 @@ export const Actions = {
           "以下是網路搜尋結果（人物相關排在前面，官方／新聞來源優先）。請用繁體中文整理背景摘要，給剛認識這位聯絡人的人快速了解：",
           "- 分成「人物」與「公司」兩段（用這兩個詞作段落開頭），人物段優先、寫得比公司段詳細；每段 2–4 句，段與段之間空一行。",
           "- 人物段寫這位聯絡人的現職與職責、學經歷、專長、演講／受訪／公開活動（以搜尋結果有寫的為限），句末以 [編號] 標註來源；不要推測、不要補造經歷。",
-          "- 身分核對：姓名相同且公司、部門或職稱對得上（或出自官方網站），就是本人，必須把查到的內容寫出來；摘要片段簡短也照寫已知事實，不要因為資料少就寫查無。",
+          "- 身分核對：姓名相同且公司對得上（或出自該公司／機關官方網站、或具體職稱對得上），就是本人；只有部門或常見職稱（如資訊部、經理）對得上不算佐證，必須把查到的內容寫出來；摘要片段簡短也照寫已知事實，不要因為資料少就寫查無。",
           corroboratedIndexes.length > 0
             ? `- 本次搜尋已有 ${corroboratedIndexes.length} 筆同時出現姓名與公司／職稱／官方網域的結果（編號 ${corroboratedIndexes.join("、")}），人物段必須根據這些結果寫出實質內容，絕對不要寫「查無這位聯絡人的公開資料」。`
             : "- 只有在所有結果都看不出與這位人物本人有關（同名他人或完全無關）時，人物段才寫「查無這位聯絡人的公開資料。」",
@@ -4457,7 +4498,18 @@ export const Actions = {
                 ? "png"
                 : "jpg",
           };
-        } catch {
+        } catch (error) {
+          // A systemic directory-validation failure is not
+          // one missing photo: fail the backup loudly instead
+          // of counting every photo missing and freezing
+          // replacement via kept-existing (second residual
+          // review). The stored period stays untouched.
+          if (
+            error instanceof Error &&
+            error.message.includes("空間目錄驗證失敗")
+          ) {
+            throw error;
+          }
           return null;
         }
       };
@@ -4650,9 +4702,11 @@ export const Actions = {
           if (thumb) {
             thumbnailImageFile = `images/card-${seq}-thumb.${thumb.ext}`;
             zipEntries.push({ name: thumbnailImageFile, data: thumb.bytes });
-          } else {
-            miss("thumbnail", row.thumbBlobKey);
           }
+          // A missing thumbnail is not recorded: it is a
+          // derived cache regenerated on import, and counting
+          // it blocked replacement of an otherwise more
+          // complete backup (second residual review).
         }
 
         return {
@@ -4712,7 +4766,7 @@ export const Actions = {
         const missingPhotos = cardsInVolume.flatMap(
           (result) => result.missingPhotos,
         );
-        const photosMissing = missingPhotos.length;
+        const photosMissing = countMissingPhotoCards(missingPhotos);
         const zipEntryInputs = [
           {
             name: "data.json",
@@ -4822,6 +4876,9 @@ export const Actions = {
             (sum, row) => sum + row.photosMissing,
             0,
           ),
+          existingIdentityKnown: existingRows.every(
+            (row) => row.missingPhotosKnown === 1,
+          ),
           hasExisting: existingRows.length > 0,
           newMissing,
         })
@@ -4829,8 +4886,32 @@ export const Actions = {
         // Keep the stored period and say so in the result
         // instead of throwing: the schedule must not report a
         // failed backup when the retained copy is intact
-        // (2027-01-02 review residual). The next run retries.
+        // (2027-01-02 review residual). A satisfied period
+        // would otherwise never be retried by the schedule,
+        // freezing that snapshot (second residual review):
+        // spawn one background retry of the same period; the
+        // hourly dedupe bucket prevents retry loops, and a
+        // still-kept result is reported by that task.
         await discardVolumes();
+        let retrySpawned = false;
+        if (!args.continuation) {
+          try {
+            const task = await ctx.agent.spawnTask(
+              [
+                `名片快手月備份（${monthKey} 那期）重建時有照片暫時讀不到，為保護既有較完整的備份而保留舊版（status=kept-existing）。`,
+                `請稍後呼叫一次 createMonthlyBackup，參數 { force: true, continuation: true, monthKey: "${monthKey}" } 重建同一期；若仍回 kept-existing，停止並回報，不要反覆重試，也不要改動任何名片資料。`,
+                "完成後回報結果 status 與 volumes 各卷 cardCount／sizeBytes 總和。",
+              ].join("\n"),
+              {
+                expectsAction: "createMonthlyBackup",
+                dedupeKey: `monthly-backup-kept-retry-${monthKey}-${Math.floor(now.getTime() / 3_600_000)}`,
+              },
+            );
+            retrySpawned = task.ok;
+          } catch {
+            retrySpawned = false;
+          }
+        }
         return {
           status: "kept-existing" as const,
           caughtUp,
@@ -4841,7 +4922,7 @@ export const Actions = {
           deletedCount: 0,
           slimDropped,
           slimPending,
-          continuationSpawned: false,
+          continuationSpawned: retrySpawned,
         };
       }
       let savedVolumes: MonthlyBackupRow[];
@@ -4879,6 +4960,7 @@ export const Actions = {
           sizeBytes: meta.sizeBytes,
           photosMissing: meta.photosMissing,
           missingPhotos: JSON.stringify(meta.missingPhotos),
+          missingPhotosKnown: 1,
           sha256: meta.sha256,
           createdAt: now,
         }));

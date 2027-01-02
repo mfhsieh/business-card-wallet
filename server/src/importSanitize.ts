@@ -44,7 +44,11 @@ export function sanitizeImportFields(raw: unknown): CardFields | null {
     withExt: boolean,
   ) => {
     if (!Array.isArray(value)) return [];
+    // Cap before mapping (M7 residual): a pathological array
+    // with millions of entries must not be walked whole just
+    // to keep the first 20.
     return value
+      .slice(0, 100)
       .map((entry) => asRecordValue(entry))
       .filter((entry): entry is Record<string, unknown> => entry !== null)
       .map((entry) => ({
@@ -277,16 +281,39 @@ export function importCardLabel(raw: unknown, fields?: CardFields): string {
 }
 
 
-export const IMPORT_BATCH_MAX_PAYLOAD_CHARS = 24_000_000;
+export const IMPORT_BATCH_MAX_PAYLOAD_BYTES = 24_000_000;
+// Back-compat alias (the cap is bytes now, see below).
+export const IMPORT_BATCH_MAX_PAYLOAD_CHARS = IMPORT_BATCH_MAX_PAYLOAD_BYTES;
 export const IMPORT_BATCH_TIME_BUDGET_MS = 90_000;
 
-/** Approximate serialized payload size without stringifying a
- * potentially huge batch again. Traversal stops once the cap is
- * exceeded, so a pathological nested record cannot make the
- * estimator itself unbounded. */
-export function estimateImportPayloadChars(
+// UTF-8 byte length without allocating an encoded copy
+// (M7 residual: counting UTF-16 code units under-counted
+// Chinese text 3x against the wire/memory budget).
+function utf8Length(value: string): number {
+  let bytes = 0;
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code < 0x80) bytes += 1;
+    else if (code < 0x800) bytes += 2;
+    else if (code >= 0xd800 && code <= 0xdbff) {
+      bytes += 4;
+      i++; // low surrogate
+    } else bytes += 3;
+  }
+  return bytes;
+}
+
+/** Approximate serialized payload size in UTF-8 bytes without
+ * stringifying a potentially huge batch again. Traversal
+ * stops once the cap is exceeded, so a pathological nested
+ * record cannot make the estimator itself unbounded. Note
+ * the framework has already parsed the request JSON before
+ * this runs — the byte cap bounds handler memory/time, and
+ * the client byte-budgets batches far below it; it cannot
+ * retroactively bound parse-time memory. */
+export function estimateImportPayloadBytes(
   value: unknown,
-  cap = IMPORT_BATCH_MAX_PAYLOAD_CHARS,
+  cap = IMPORT_BATCH_MAX_PAYLOAD_BYTES,
 ): number {
   let total = 0;
   const stack: unknown[] = [value];
@@ -295,14 +322,14 @@ export function estimateImportPayloadChars(
     if (++visited > 2_000_000) return cap + 1;
     const current = stack.pop();
     if (typeof current === "string") {
-      total += current.length + 2;
+      total += utf8Length(current) + 2;
     } else if (Array.isArray(current)) {
       total += 2;
       for (const entry of current) stack.push(entry);
     } else if (current && typeof current === "object") {
       total += 2;
       for (const [key, entry] of Object.entries(current)) {
-        total += key.length + 3;
+        total += utf8Length(key) + 3;
         stack.push(entry);
       }
     } else {
@@ -312,3 +339,6 @@ export function estimateImportPayloadChars(
   }
   return total;
 }
+
+// Back-compat name; now byte-accurate (see above).
+export const estimateImportPayloadChars = estimateImportPayloadBytes;

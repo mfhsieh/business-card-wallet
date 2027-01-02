@@ -66,7 +66,12 @@ describe("assertOwner + every action guard", () => {
         /async handler\(ctx(?:, args)?\)[^\n]* \{\s*\n\s*([^\n]+)/g,
       ),
     ];
-    expect(handlers.length).toBeGreaterThanOrEqual(29);
+    // Exact equality (second residual review): a new handler
+    // whose signature the regex misses must fail here, not
+    // slip past a lower-bound count.
+    const defineCount = [...source.matchAll(/: defineAction\(\{/g)].length;
+    expect(handlers.length).toBe(defineCount);
+    expect(defineCount).toBeGreaterThanOrEqual(29);
     for (const handler of handlers) {
       expect(handler[1]?.trim()).toBe("assertOwner(ctx);");
     }
