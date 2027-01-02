@@ -1,0 +1,192 @@
+// 卡片欄位 schema、儲存上限與共用小工具（原 actions.ts 拆分，行為不變）。
+import { z, type Ctx } from "@hatch/space-sdk";
+import * as schema from "./schema";
+import { CATEGORY_LIMIT } from "./tags";
+
+export function assertOwner(ctx: Ctx) {
+  if (ctx.viewer && !ctx.viewer.isOwner) {
+    throw new Error("名片資料僅限空間擁有者存取。");
+  }
+}
+
+export const shortText = z.string().max(200);
+
+// Storage limits, one set for every path (code review 2026-12-26:
+// 長度上限全路徑統一）. Derived/composed fields get limits that
+// cover their parts, so a value the server itself composes can
+// never fail the next save or read-back validation: name/nameEn
+// are surname+given (200+200+separator), flat email/website copy
+// the first typed entry (500), and the composed address joins
+// postal+city+district+street+extended+poBox+country. Inference
+// writes (background summary, email draft, recognition) truncate
+// to these same limits before storing/returning; the client
+// EntryList maxLength mirrors the entry limits below (phone/fax
+// value 200, email/url value 500, ext 50).
+export const NAME_LIMIT = 401;
+export const ADDRESS_LIMIT = 1600;
+export const NOTES_LIMIT = 2000;
+export const BACKGROUND_LIMIT = 8000;
+export const EMAIL_SUBJECT_LIMIT = 300;
+export const EMAIL_BODY_LIMIT = 8000;
+
+// vCard 3.0 (RFC 2426) typed entries, mirroring business-card-express:
+// TEL phones[{type: work|cell|home|service, value, ext}],
+// FAX faxes[{work|home}], EMAIL emails[{work|home}], URL urls[{work|home}].
+// "service" is 客服專線 (2026-12-25 user decision「統一改客服專線類型」):
+// vCard has no standard TYPE for it, so export writes TEL;TYPE=WORK
+// grouped with X-ABLabel:客服專線 (Apple convention) and import
+// recognises that label back into this type.
+export const phoneEntry = z.object({
+  type: z.enum(["work", "cell", "home", "service"]),
+  value: shortText,
+  ext: z.string().max(50).default(""),
+});
+export const faxEntry = z.object({
+  type: z.enum(["work", "home"]),
+  value: shortText,
+  ext: z.string().max(50).default(""),
+});
+export const contactEntry = z.object({
+  type: z.enum(["work", "home"]),
+  value: z.string().max(500),
+});
+
+export const cardFields = z.object({
+  // FN + N (surname;givenName;middleName;namePrefix;nameSuffix)
+  name: z.string().max(NAME_LIMIT).default(""),
+  surname: shortText.default(""),
+  givenName: shortText.default(""),
+  middleName: shortText.default(""),
+  namePrefix: shortText.default(""),
+  nameSuffix: shortText.default(""),
+  // English name: surnameEn/givenNameEn are the split parts the
+  // user edits; nameEn is the composed form (given + surname)
+  // derived from them, retained for search, background queries,
+  // old backups and readers that only know the whole string.
+  nameEn: z.string().max(NAME_LIMIT).default(""),
+  surnameEn: shortText.default(""),
+  givenNameEn: shortText.default(""),
+  // ORG (company;department) + TITLE
+  company: shortText.default(""),
+  department: shortText.default(""),
+  title: shortText.default(""),
+  // Promoted from labelled notes lines 2026-12-26 (user「請進行前三項」:
+  // 公司英文名稱／統一編號／英文職稱， plus 英文部門 alongside).
+  // extractNoteFields below lifts those lines out of the notes on
+  // every path (recognition, save, import, read-back), so old
+  // backups and pre-migration rows land in the same shape.
+  companyEn: shortText.default(""),
+  departmentEn: shortText.default(""),
+  titleEn: shortText.default(""),
+  taxId: z.string().max(50).default(""),
+  // Derived convenience copies of the typed arrays below (kept in sync
+  // by deriveCardFields; also the old-format import path).
+  mobile: shortText.default(""),
+  phone: shortText.default(""),
+  fax: shortText.default(""),
+  email: z.string().max(500).default(""),
+  website: z.string().max(500).default(""),
+  phones: z.array(phoneEntry).max(20).default([]),
+  faxes: z.array(faxEntry).max(20).default([]),
+  emails: z.array(contactEntry).max(20).default([]),
+  urls: z.array(contactEntry).max(20).default([]),
+  // ADR (poBox;extendedAddress;streetAddress;district=locality;
+  // city=region;postalCode;country); address is the derived full string.
+  address: z.string().max(ADDRESS_LIMIT).default(""),
+  poBox: shortText.default(""),
+  extendedAddress: shortText.default(""),
+  streetAddress: z.string().max(500).default(""),
+  postalCode: z.string().max(20).default(""),
+  city: shortText.default(""),
+  district: shortText.default(""),
+  country: shortText.default(""),
+  // CATEGORIES + NOTE（category 存「、」串接的多個標籤，見 tags.ts）
+  category: z.string().max(CATEGORY_LIMIT).default(""),
+  notes: z.string().max(NOTES_LIMIT).default(""),
+  background: z.string().max(BACKGROUND_LIMIT).default(""),
+  emailSubject: z.string().max(EMAIL_SUBJECT_LIMIT).default(""),
+  emailBody: z.string().max(EMAIL_BODY_LIMIT).default(""),
+});
+
+export type CardFields = z.infer<typeof cardFields>;
+
+// Bounded like every other stored field (2026-12-27 code review
+// P2: sources 每筆 title/url 無上限）; fitBackground already
+// truncates titles to 500 and drops URLs over 2000 on write, so
+// these caps only reject pathological wire input.
+export const sourceSchema = z.object({
+  title: z.string().max(1000),
+  url: z.string().max(4000),
+});
+
+// Applied crop corners, normalized 0–1 against the original photo
+// (TL, TR, BR, BL), persisted so 調整裁切 reopens on the saved range.
+export const cropQuadSchema = z
+  .array(z.object({ x: z.number().min(0).max(1), y: z.number().min(0).max(1) }))
+  .length(4);
+
+export const cardOut = cardFields.extend({
+  id: z.number(),
+  backgroundSources: z.array(sourceSchema),
+  // Deep-research lifecycle so reopening a card resumes polling a
+  // fresh pending task and surfaces a stale/failed one instead of
+  // silently showing the old background (see schema.ts).
+  backgroundResearchStatus: z.string(),
+  backgroundResearchStartedAt: z.string().nullable(),
+  cropQuad: cropQuadSchema.nullable(),
+  // Display photo already enhanced after cropping (see schema.ts);
+  // the client uses it to avoid enhancing twice on re-recognition
+  // and backup export uses it to verify the right rebuild variant.
+  photoEnhanced: z.boolean(),
+  // Deferred-photo import still owes this card a photo (see
+  // schema.ts photoPending); the detail view shows a placeholder
+  // while it is set and no display photo has landed yet.
+  photoPending: z.boolean(),
+  imageUrl: z.string().nullable(),
+  // ≤192px list thumbnail cache (see schema.ts thumbBlobKey);
+  // null when absent — the list falls back to imageUrl.
+  thumbUrl: z.string().nullable(),
+  originalImageUrl: z.string().nullable(),
+  // Optimistic-concurrency version (see schema.ts): the client
+  // sends it back as saveCard expectedVersion when editing.
+  version: z.number(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+
+export type CardRow = typeof schema.cards.$inferSelect;
+
+export function parseJsonArray<T>(text: string, schema: z.ZodType<T[]>): T[] {
+  try {
+    const check = schema.safeParse(JSON.parse(text));
+    return check.success ? check.data : [];
+  } catch {
+    return [];
+  }
+}
+
+export function safeJson(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
+
+
+// Stored sources read-back: rows written before the caps above
+// could hold a longer title/URL; truncating here keeps one such
+// row from failing the whole list response validation.
+export function parseStoredSources(
+  text: string,
+): { title: string; url: string }[] {
+  return parseJsonArray(
+    text,
+    z.array(z.object({ title: z.string(), url: z.string() })),
+  )
+    .slice(0, 100)
+    .map((src) => ({
+      title: src.title.slice(0, 1000),
+      url: src.url.slice(0, 4000),
+    }));
+}

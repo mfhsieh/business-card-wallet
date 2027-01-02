@@ -1,0 +1,167 @@
+# 系統架構（Business Card Wallet／名片快手）
+
+本專案在 [Muse](https://muse.ai) 下開發，是專為 Muse Space 打造的單人全端名片管理空間：拍下或上傳實體名片，交由 Muse 內建 AI 辨識整理，建立可搜尋、可查詢背景、可分享與備份的個人名片皮夾。無需自備 API 金鑰或主機。
+
+---
+
+## 1. 總覽
+
+```mermaid
+flowchart TB
+  subgraph Client["client/（React 19 + TypeScript）"]
+    UI["App.tsx：名片夾／掃描／手動新增／詳細資料／設定"]
+    FORM["CardForm：新增・確認・編輯共用表單"]
+    IMG["影像處理：邊界偵測・透視裁切・方向校正・強化"]
+    QUEUE["scanQueue：連拍佇列（背景依序處理）"]
+    BK["備份：backupZip 串流讀取・分批匯入"]
+    VC["vcard / qrCode：vCard 3.0 與 ECI UTF-8 QR"]
+  end
+
+  subgraph Server["server/src/（Space Actions）"]
+    ACT["actions.ts：對外 action 入口"]
+    NORM["normalize / deriveCard：台灣規則正規化與衍生欄位"]
+    REC["recognize：Muse 內建 AI 辨識"]
+    RES["背景研究生命週期與寫回"]
+    MB["monthlyBackup：月備份打包與瘦身"]
+    TH["thumbnail / cardPhoto：縮圖・warp 比對"]
+  end
+
+  subgraph Store["Muse Space 儲存"]
+    DB[("SQLite（Drizzle）\ncards / monthly_backups\nnav_state / sender_profile")]
+    BLOB[("Blob：顯示圖・原圖・縮圖・月備份 zip")]
+  end
+
+  UI --> ACT
+  QUEUE --> ACT
+  BK --> ACT
+  ACT --> NORM & REC & RES & MB & TH
+  ACT --> DB
+  ACT --> BLOB
+```
+
+設計原則：
+
+- **以名片為單位，不合併**：同人換公司或身兼多職，各自留存一張。
+- **為上千張規模設計**：清單只回摘要分頁、伺服器 192px 縮圖、近畫面才載入、匯入串流分批，不把整包備份載入記憶體。
+- **不確定寧可留空，不亂猜**：鄉鎮市區與郵遞區號僅在明確判定時補齊。
+- **資料可完整帶走**：匯出 zip（資料＋通訊錄＋照片），不被鎖死在單一工具。
+
+---
+
+## 2. 目錄結構
+
+| 路徑 | 內容 |
+| --- | --- |
+| `client/` | React 前端：`index.html`、`build.mjs`、`src/`（畫面、表單、影像、備份、vCard/QR、筆劃表） |
+| `server/src/` | 後端 actions 與領域邏輯（正規化、辨識、背景、備份、縮圖） |
+| `server/.generated/` | 平台產生的 privileged action 合約 |
+| `drizzle/` | SQLite migrations（baseline＋增量，見 §5） |
+| `doc/` | 本文件 |
+| `tests/` | 單元測試（月備份補跑判斷等；重建空間時不必複製） |
+| `space.json` | Space 名稱、slug、runtime 與入口 |
+| `package.json` / `bun.lock` / `bunfig.toml` | Bun 套件與建置設定 |
+| `README.md` / `LICENSE` | 使用與重建說明、CC BY-NC-SA 4.0 授權 |
+
+---
+
+## 3. 前端（`client/src`）
+
+三大功能底部圖示列常駐：**名片夾／掃描／手動新增**；子頁面改用標題列返回。
+
+| 模組 | 職責 |
+| --- | --- |
+| `App.tsx` | 主畫面與導覽：清單（「全部／常用／新增／標籤」橫向捲動篩選列，單選互斥；「新增」不限張數、依新到舊，該模式收起筆劃索引；捲動箭頭僅滑鼠／桌機顯示，手機靠滑動；筆劃分組、搜尋）、詳細資料（滑動翻卡、已選標籤、背景、分享）、設定（字級、日／夜、備份、版本更新、授權條款、診斷紀錄；CC 膠囊徽章隨日夜切換底色） |
+| `CardForm.tsx` / `EntryList.tsx` | 手動新增／辨識確認／編輯共用表單（標籤區含預設例示七項、已用標籤與自訂輸入，並有「建議產業標籤」按鈕）；電話、Email 等多值欄位編輯 |
+| `imageCorrection.ts` / `CropEditor.tsx` | 名片邊界偵測、透視校正、自動方向與傾斜校正、四角手動微調、影像強化 |
+| `scanQueue.ts` | 連拍佇列：拍完立即入列，背景依序裁切、辨識、存檔，存檔後釋放影像，未完成上限 200 張且總容量 256 MB、單張逾時標失敗續跑（處理中頁面須保持開啟，關頁前攔截提醒） |
+| `backupZip.ts` / `backupPackage.ts` / `importParse.ts` | 備份 zip 串流索引讀取、照片延後分批匯入、匯出照片模式（僅裁切圖）、zip／JSON／`.vcf` 解析 |
+| `vcard.ts` / `qrCode.ts` | vCard 3.0 產生（`CATEGORIES` 保留「名片快手」並帶多個標籤）；自組 QR 位元流（ECI 26，UTF-8）避免中文亂碼 |
+| `strokeCounts.ts` / `nameUtils.ts` | CNS11643 全字庫筆劃表，依姓氏／公司筆劃整串排序 |
+| `navState.ts` / `researchTracking.ts` | 導覽位置還原、多張背景查詢並行追蹤與完成通知 |
+| `theme.css` / `themeMode.ts` / `buttonStyles.ts` | 「皮夾與紙卡」視覺（深墨面板、銅色縫線、象牙紙卡）、日／夜模式 |
+
+清單效能：第一頁摘要先渲染、其餘平行補齊，縮圖近畫面才載入並可重試；搜尋以摘要附帶的本機索引即時篩選（`searchIndex.ts`，語意與伺服器比對一致），索引文字預先存成欄位、名片異動時同步更新，開啟時直接讀取，打字不往返伺服器；點開詳情先以摘要＋縮圖立即顯示、完整欄位與大圖背景補齊（`detailPreview.ts`，補齊前擋編輯／刪除／分享），看過的名片以完整快取開啟；分頁組裝以 id 去重並核對張數（`pagedCards.ts`），不符重抓或報錯。
+
+---
+
+## 4. 後端（`server/src`）
+
+所有對外操作集中在 `actions.ts` 的 `Actions`，輸入以 zod 驗證，寫入具版本檢查與冪等鍵，避免連拍或重試造成重複名片。
+
+| Action 群組 | 說明 |
+| --- | --- |
+| `listCards` / `listCardSummaries` / `getCard` | 搜尋（含標籤篩選）、分頁摘要（附本機搜尋索引文字供前端即時篩選）、單張完整資料 |
+| `recognizeCard` / `detectOrientation` / `recheckCards` | AI 辨識、方向判斷、唯讀重新辨識比對（批次上限 6） |
+| `saveCard` / `deleteCard` / `importCards` | 新增／更新（版本檢查、冪等）、刪除、批次匯入（去除重複補齊） |
+| `batchTagCards` | 批次貼標（id＋version 條件式寫入，衝突重讀重併，不覆寫同時發生的編輯） |
+| `suggestIndustryTags` | 依公司產業為主、部門／職稱／備註／背景佐證建議產業標籤，無法判斷回空、不猜 |
+| `researchBackground` / `saveBackgroundResearch` / `getPendingBackgroundResearch` | 背景查詢啟動、背景任務寫回、待處理查詢追蹤 |
+| `draftEmail` / `getSenderProfile` / `saveSenderField` / `deleteSenderHistory` | 追蹤信草稿、署名與逐欄歷史（上限 10） |
+| `createMonthlyBackup` / `primeSlimPlanCache` / `listMonthlyBackups` / `downloadMonthlyBackupChunk` | 月備份建立（含補跑判斷）、瘦身比對快取預先建立、清單、分段下載 |
+| `getNavState` / `saveNavState` / `setDiagLogEnabled` | 導覽狀態與診斷開關（伺服器保存，重新開啟後還原） |
+| `enhanceExistingCardPhotos` / `rotateCardPhotos` / `backfillCardThumbnails` | 既有照片強化、旋轉、縮圖補齊 |
+| `checkForUpdate` | 比對 repo commit 版號（僅 `.md` 變更不提示新版）；有新版時由設定頁顯示更新指令，使用者複製到 Muse 對話窗送出更新（指令固定檢查當下的 commit） |
+
+### 領域模組
+
+- `normalize.ts` / `deriveCard.ts`：台灣電話（儲存 `+886`、顯示還原台灣習慣）、0800／0809 客服專線、地址組成（街道含樓層、延伸地址只放建築物名稱）、姓名與英文姓名拆分、衍生顯示欄位同步、資料不變式檢查。
+- `recognize.ts`：組裝辨識提示並解析 Muse 內建 AI 回傳，額外資訊收進備註。
+- `backgroundText.ts` / `researchLifecycle.ts`：背景文字整理、引用對齊、查無不覆蓋既有紀錄、深入查詢 60 分鐘視窗與條件式寫回（防舊結果覆蓋）。
+- `cardPhoto.ts` / `thumbnail.ts` / `enhanceExisting.ts`：透視 warp、影像強化、192px 縮圖、warp 重建比對（月備份瘦身判定）。
+- `monthlyBackup.ts`：補跑判斷、zip 打包（`data.json` 與 `contacts.vcf` 壓縮、照片不重新編碼）、瘦身計畫與快取、SHA-256、保留最近三期備份。
+- `importSanitize.ts` / `cardSchema.ts` / `cardQuery.ts` / `pagination.ts`：匯入清理（含多標籤清理）與欄位上限、共用 schema 與權限檢查、搜尋（範圍含標籤）與分頁。
+- `tags.ts` / `tagging.ts` / `suggestTags.ts`：預設例示標籤（常用、客戶、廠商、夥伴、同事、朋友、其他）與產業標籤定義、批次貼標、產業標籤建議邏輯。
+- `vcardCore.ts` / `zipWriter.ts` / `textBytes.ts` / `batchBudget.ts`：用戶端與伺服器共用的 vCard 組字與 zip 寫入核心、UTF-8 位元組估算、批次作業時間預算（逾時回報剩餘量可續跑）。
+- `updateCheck.ts`：內埋目前 commit 版號，與 repo 最新 commit 比對，判斷變更是否僅為 `.md` 文件；進入空間後背景檢查，程式新版才提醒。
+
+---
+
+## 5. 資料模型（SQLite + Drizzle）
+
+migrations 為 `drizzle/0001_baseline.sql`、`drizzle/0002_photo_pending_import.sql`（照片延後匯入的 `photo_pending` 欄位）、`drizzle/0003_monthly_backup_volumes.sql`（月備份分卷）與 `drizzle/0004_stored_search_index.sql`（預存搜尋索引欄位，舊資料首次讀取時自動回填）。照片與備份檔案存 Blob，資料表只存 blob key。
+
+| 資料表 | 內容 |
+| --- | --- |
+| `cards`（53 欄） | vCard 3.0 對齊欄位：`FN`、`N` 五段＋英文姓／名、`ORG`／部門、職稱（中英）、統編、型別化 `TEL`／`FAX`／`EMAIL`／`URL`（JSON 陣列，含分機）、`ADR` 七段、`NOTE`、`CATEGORIES`；另含背景與來源、照片 blob key（顯示圖／原圖／縮圖）、裁切四角、強化標記、照片待補標記（`photo_pending`）、瘦身比對快取、版本與冪等鍵、時間戳記 |
+| `monthly_backups` | 每期一至多卷：`month_key`＋卷次、blob key、檔名、張數、大小、照片缺漏數、SHA-256 |
+| `nav_state` | 單列：目前畫面、名片、詳細資料頁籤、捲動位置、診斷開關 |
+| `sender_profile` | 單列：追蹤信署名（姓名／公司／職稱）與逐欄歷史 |
+
+衍生欄位（如組成地址、顯示用電話）由伺服器同步維護，供清單、搜尋與去除重複使用；搜尋範圍涵蓋姓名、公司、電話、Email、地址、備註、標籤與背景內容。
+
+---
+
+## 6. 主要流程
+
+- **掃描／連拍**：拍照或上傳 → 入列 → 背景依序自動裁切、方向校正、AI 辨識、正規化、存檔（未確認狀態）→ 回名片夾檢查。單張可先確認欄位再儲存；手動新增共用同一表單，加照片只補空白欄位、不覆蓋已填內容。
+- **背景查詢**：以姓名／公司／職稱（不送電話、Email、地址）做人物優先多重查詢，查無自動深入查詢；多張可並行，完成只通知、不跳頁；查無不覆蓋既有背景。
+- **分享**：單張產生 vCard 3.0 QR Code 與 `.vcf`（標示 UTF-8），手機分享、電腦版下載，另可複製 vCard 文字。
+- **匯出／匯入**：匯出 zip 含 `data.json`、`images/`（長邊 ≤1600px、JPEG 0.85）、`contacts.vcf`；匯出照片可選「含原圖」（預設，可還原原圖、重新裁切）或「僅裁切圖」（不含原圖、檔案較小、檔名加後綴，匯入後無法還原原圖），月備份不受此選項影響、仍保留完整照片。匯入採串流＋照片延後：zip 只讀索引與 `data.json`、JSON 備份逐張串流解析，第一階段先匯文字資料立即可查詢（待補照片者標記 `photo_pending`，清單／詳細資料顯示「照片補齊中」預留圖），第二階段逐批（約 8MB）讀取照片在背景補齊，不整檔載入記憶體；上限 zip 664MiB、解壓縮後 600MiB、5,000 張；匯出與月備份約 256MB 一卷分卷產出，每卷可獨立匯入；匯出分頁組裝以 id 去重並核對各頁總數，不符整批重抓、仍不符報錯，不產出可能漏／重的備份。重複名片整卡比對去除重複、逐欄補齊缺漏；中斷可重新匯入同一檔案續傳補齊。
+- **月備份**：排程每日 23:00（台北時間）觸發 `createMonthlyBackup`，action 自行判斷是否為月底，月底 23 時一律重建當月那期（即使當天稍早已手動備份）；若上月備份不存在或非月底建立，次月起補建上月那期（錯過次月 1 日仍在後續日子補上，補建成功後不重複，建立日期照實記錄、不回填月底，啟用首月不虛構上期），保留最近三期備份。打包時以 warp 比對判定顯示圖能否由原圖＋裁切範圍重建，可重建者不重複儲存（瘦身）；比對結果快取於名片上，單次在時間預算內驗證、未完成部分由背景任務續跑後重建。約 256MB 一卷分卷打包、逐卷釋放記憶體，保留最近三期全部卷；下載分段進行並驗證 SHA-256。
+
+---
+
+## 7. 安全與隱私
+
+- 單人自用空間：名片、照片、備份與署名只存於擁有者自己的 Space，本 repo 不含任何名片資料、照片或備份。
+- `assertOwner` 拒絕已驗證的非擁有者檢視者；無 viewer 身分的呼叫（擁有者 agent、月備份排程、背景查詢寫回）為刻意保留的內部通道，強制要求已驗證 viewer 會使這些功能失效。此為單人自用前提下的既定取捨，若要開放多人使用，須先改為強制身分驗證。
+- 背景查詢只送姓名／公司／職稱；追蹤信署名不寫入名片與備份。
+- 匯入資料經清理與欄位上限檢查；外部連結僅接受安全的 `https` 網址。
+- 照片存檔、匯入與備份打包時剝除 EXIF/GPS（保留方向標籤）。
+- 版本更新只比對 commit 版號，不送出任何名片資料；空間不直接更新，使用者複製指令到對話窗才進行。
+
+---
+
+## 8. 建置與重建
+
+- 技術：TypeScript、React 19、Tailwind CSS、Drizzle ORM（SQLite）、Bun、Muse Space SDK（`@hatch/space-sdk`，平台本機套件）。
+- 建置：`bun run build`（server 以 `bun build` 打包 actions，client 以 `client/build.mjs` 打包）；型別檢查 `bun run typecheck`，單元測試 `bun run test`。
+- 在 Muse 重建：依 README「給 Muse 的重建指令」，將 `client/`、`drizzle/`、`server/` 與根目錄設定檔放入新 fullstack 空間，套用全部 migrations 從空資料庫開始，另建每日 23:00 月備份排程。`@hatch/space-sdk` 為 Muse 平台本機路徑，本機 `bun install` 預期無法完整執行。
+
+---
+
+## 9. 授權
+
+- CC BY-NC-SA 4.0（姓名標示—非商業性—相同方式分享），詳見 [LICENSE](../LICENSE)。
+- 作者：[mfhsieh](https://github.com/mfhsieh)
+- Repo：https://github.com/mfhsieh/business-card-wallet

@@ -1,0 +1,460 @@
+/* 字型改系統字體（2027-01-02 code review 小項：原 Google
+   Fonts 外部載入 Noto Sans TC，開啟需連外、離線／慢網時
+   字體跳動，且名片資料雖不外送仍多一個第三方請求）。
+   iPhone 用 PingFang TC、Android 用系統 Noto Sans TC、
+   Windows 用 Microsoft JhengHei，皆為各平台原生繁中字體，
+   字重 400/500/700/900 由系統對應。 */
+@import "tailwindcss";
+@import "tailwindcss-safe-area";
+
+@theme {
+  --text-xs: 13px;
+  --text-xs--line-height: 18px;
+  --text-sm: 15px;
+  --text-sm--line-height: 22px;
+  --text-base: 18px;
+  --text-base--line-height: 27px;
+  --text-lg: 20px;
+  --text-lg--line-height: 29px;
+  --text-xl: 22px;
+  --text-xl--line-height: 31px;
+  --text-2xl: 26px;
+  --text-2xl--line-height: 35px;
+  --text-3xl: 32px;
+  --text-3xl--line-height: 40px;
+}
+
+/* 「皮夾與紙卡」設計（2026-12-24 使用者「請放開您的想像，重新調整一次
+   UI 及配色」）：皮夾面板（虛線縫邊）＋象牙色紙卡＋銅色小點綴，
+   列表像從皮夾抽出的名片、詳情頁是一張實體名片的複刻。避開先前被否決
+   的襯線朱紅紙面、松綠琥珀、青綠主色與大面積高飽和靛藍；彩色只出現在
+   小面積（銅色按鈕／底線、分類色籤）。
+
+   面板色票（--panel-*）供皮夾面板、詳情動作列、底部導覽、toast 與
+   檔案儲存框共用：淺色是紙卡色底＋銅色圖示文字＋灰色次要文字
+   （2026-12-26 使用者「淺色時的配色不對？」——原先淺色仍用深墨底，
+   與淺色版面不搭），深色是墨色皮夾＋鮭橘銅（2026-12-27 使用者
+   「深色統一鮭橘銅」，見下方）。--ink 只剩 QR Code
+   外框，兩種模式都是深色，框住白底 QR。
+
+   2026-12-27 使用者「依建議修正配色」（配色檢查後）：placeholder
+   加深至約 3.5–4:1（仍明顯弱於 --dim 的約 6:1）；深色 --danger
+   改偏紅的 #f07167，與銅橘 --accent 拉開色相，錯誤 toast 再以
+   danger 邊框／淡底／警示圖示區別；淺色面板底微深一階
+   （#f4eedd，與紙卡拉開）且縫邊加深至 65%（深色維持 45%）；
+   檔案卡分享鈕改用 --panel-accent 配 --on-panel-accent
+   （深色值其後由下方鮭橘銅統一取代）；分類色籤 --cat-1…6 有深色提亮變體，
+   未分類用中性 --cat-none；--accent-strong 是 accent-soft 底
+   上的深銅字（淺色加深、深色提亮，皆約 5.7–6.3:1）。
+
+   2026-12-27 三項一致性微調（使用者「做三項一致性微調」）：
+   底部掃描圓鈕屬面板元素，改 --panel-accent 與標籤同色；
+   陰影一律暖棕 rgba(35, 32, 22, α)（toast／檔案卡原冷灰黑、
+   裁切把手原純黑、開關圓鈕原 Tailwind 預設冷灰，皆已統一）；
+   主要鈕與掃描鈕的投影以 color-mix 跟隨各自強調色。無人引用的
+   --brass／--segment-* 死 token 已刪除（黃銅值只剩分類色籤
+   --cat-5 持有，屬分類色盤、非強調色）。
+
+   2026-12-27 深色統一鮭橘銅（使用者「應該同時檢查淺色及深色系的
+   一致性」後選「深色統一鮭橘銅」；淺色不變）：淺色強調色只有
+   一個銅色（--accent＝--panel-accent＝--selected-bg），深色原先
+   分岔三家——鮭橘銅 --accent #e08a5a、黃銅 --panel-accent
+   #d9a45b、象牙 --avatar-bg／--selected-bg #ede7d8。現統一為：
+   深色 --panel-accent 改 #e08a5a，與 --accent 同值（兩份 dark
+   token 同步；--on-panel-accent 隨之與 --on-accent 同為
+   #2a1608），面板上的快速動作、底部導覽、掃描鈕、縫邊、檔案卡
+   分享鈕與頁面內的分頁／主要鈕因此同色（面板底上對比約
+   4.7:1）；深色頭像 --avatar-bg／--avatar-text 改
+   var(--accent-soft)／var(--accent-strong)（約 6.3:1），與
+   淺色頭像同屬柔色底＋銅字，不再象牙實心塊。
+   選中原則（刻意例外，勿再當分岔修正）：小面積指示型選中
+   （詳情分頁色字＋底線、筆劃索引圓點、底部導覽色字）一律
+   鮭橘銅；大面積填滿型選中（分類 chips、設定選項列）深色
+   維持 --selected-bg 象牙底＋--selected-text 深字，避免提亮
+   鮭橘銅大面積填滿刺眼，淺色則銅底白字。分類色籤 --cat-2…6
+   為多色色盤、--danger 為語意色，均不在統一範圍。
+
+   2026-12-27 掃描鈕依使用中狀態變色（使用者選定）：底部掃描
+   圓鈕使用中才填滿 --panel-accent＋標籤同色；不在使用中時
+   圓鈕改 --panel-bg 底，相機圖示、半透明圓框與標籤皆
+   --panel-dim，與未選中的手動新增同色（同日使用者「掃瞄
+   icon 在沒切換到該頁時，維持與手動新增同顏色」），不再
+   永遠填滿而看起來像兩個功能同時選中。
+
+   Day/night toggle: default follows the system via the media query
+   below; the header button cycles system → light/dark (explicit) →
+   back to system, remembered in localStorage. An explicit choice sets
+   data-theme on <html>, which overrides the media query in both
+   directions. The dark token block therefore appears twice (media
+   query + [data-theme="dark"]) — keep the two copies in sync. */
+:root {
+  color-scheme: light;
+  --bg: #e9e5da;
+  --surface: #fbf8f1;
+  --surface-alt: #e2dccc;
+  --text: #22262d;
+  --dim: #5d5c54;
+  --placeholder: #827b69;
+  --border: #d6cfbc;
+  --accent: #b4552d;
+  --on-accent: #ffffff;
+  --accent-soft: #f3e0d2;
+  --accent-strong: #8f3f1f;
+  --ink: #232a33;
+  --panel-bg: #f4eedd;
+  --panel-text: #22262d;
+  --panel-dim: #5d5c54;
+  --panel-accent: #b4552d;
+  --on-panel-accent: #ffffff;
+  --panel-divider: #d6cfbc;
+  --panel-chip-bg: #e2dccc;
+  --stitch: color-mix(in srgb, var(--panel-accent) 85%, transparent);
+  --avatar-bg: #f3e0d2;
+  --avatar-text: #9a4526;
+  --selected-bg: #b4552d;
+  --selected-text: #ffffff;
+  --danger: #a93a2e;
+  --on-danger: #ffffff;
+  /* CC 授權膠囊（2026-12-28 使用者「暗色時，膠囊也要暗色」）：
+     淺色維持白底，深色改暗色底；圖示與文字兩種模式都用主色
+     --accent（深色自動提亮為鮭橘銅，暗底上仍可讀）。 */
+  --cc-badge-bg: #ffffff;
+  --cc-badge-border: #d9d9d9;
+  --cc-badge-text: var(--accent);
+  /* 分類色籤（列表左側色條＋詳情頁分類標籤共用，見 cardTypes.ts
+     categoryTabColor）：淺色為印刷感沉穩色，深色在下方兩份
+     dark 區塊提亮。--cat-1 跟隨 --accent；未分類用中性
+     --cat-none，不再冒充第一種分類的銅色。 */
+  --cat-1: var(--accent);
+  --cat-2: #4a6572;
+  --cat-3: #62714a;
+  --cat-4: #7a4a5e;
+  --cat-5: #8f6a28;
+  --cat-6: #54606e;
+  --cat-none: #bfb49c;
+  --radius: 20px;
+  --space-surface: var(--surface);
+  --space-surface-alt: var(--surface-alt);
+  --space-muted: var(--dim);
+  --space-border: var(--border);
+  --space-accent: var(--accent);
+}
+
+/* Explicit light choice wins over a dark system setting. */
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+
+/* Dark tokens, copy 1 of 2: system-dark default (no explicit light).
+   夜間是墨色皮夾本身：深藍黑底、石板灰紙卡、暖象牙文字，銅色提亮。 */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #14171d;
+    --surface: #20262f;
+    --surface-alt: #2b323d;
+    --text: #ede7d8;
+    --dim: #aaa38f;
+    --placeholder: #7d796b;
+    --border: #363e49;
+    --accent: #e08a5a;
+    --on-accent: #2a1608;
+    --accent-soft: #3d2b1f;
+    --accent-strong: #eda06f;
+    --ink: #2c3540;
+    --panel-bg: #2c3540;
+    --panel-text: #f5f0e4;
+    --panel-dim: #c6bda9;
+    --panel-accent: #e08a5a;
+    --on-panel-accent: #2a1608;
+    --panel-divider: rgba(255, 255, 255, 0.1);
+    --panel-chip-bg: rgba(255, 255, 255, 0.1);
+    --stitch: color-mix(in srgb, var(--panel-accent) 72%, transparent);
+    --avatar-bg: var(--accent-soft);
+    --avatar-text: var(--accent-strong);
+    --selected-bg: #ede7d8;
+    --selected-text: #1b1f26;
+    --danger: #f07167;
+    --on-danger: #2b0f0a;
+    --cc-badge-bg: #20262f;
+    --cc-badge-border: #363e49;
+    --cc-badge-text: var(--accent);
+    --cat-2: #8fb0c2;
+    --cat-3: #a9bd7f;
+    --cat-4: #d29ab4;
+    --cat-5: #d9a45b;
+    --cat-6: #a7b4c2;
+    --cat-none: #55606d;
+  }
+}
+
+/* Dark tokens, copy 2 of 2: explicit dark choice on a light system. */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #14171d;
+  --surface: #20262f;
+  --surface-alt: #2b323d;
+  --text: #ede7d8;
+  --dim: #aaa38f;
+  --placeholder: #7d796b;
+  --border: #363e49;
+  --accent: #e08a5a;
+  --on-accent: #2a1608;
+  --accent-soft: #3d2b1f;
+  --accent-strong: #eda06f;
+  --ink: #2c3540;
+  --panel-bg: #2c3540;
+  --panel-text: #f5f0e4;
+  --panel-dim: #c6bda9;
+  --panel-accent: #e08a5a;
+  --on-panel-accent: #2a1608;
+  --panel-divider: rgba(255, 255, 255, 0.1);
+  --panel-chip-bg: rgba(255, 255, 255, 0.1);
+  --stitch: color-mix(in srgb, var(--panel-accent) 72%, transparent);
+  --avatar-bg: var(--accent-soft);
+  --avatar-text: var(--accent-strong);
+  --selected-bg: #ede7d8;
+  --selected-text: #1b1f26;
+  --danger: #f07167;
+  --on-danger: #2b0f0a;
+  --cc-badge-bg: #20262f;
+  --cc-badge-border: #363e49;
+  --cc-badge-text: var(--accent);
+  --cat-2: #8fb0c2;
+  --cat-3: #a9bd7f;
+  --cat-4: #d29ab4;
+  --cat-5: #d9a45b;
+  --cat-6: #a7b4c2;
+  --cat-none: #55606d;
+}
+
+body {
+  font-family: "Noto Sans TC", system-ui, -apple-system, "PingFang TC", "Microsoft JhengHei", sans-serif;
+  font-size: 18px;
+  /* Paint the page background before React mounts (and behind
+     overscroll) in the active mode, so opening never flashes white
+     in dark mode. */
+  background: var(--bg);
+  color: var(--text);
+  /* 詳情頁左右滑動換名片：禁止瀏覽器把水平滑動接管成返回／
+     前進導覽手勢（右滑上一張在 iOS 上尤其容易被接管）。 */
+  overscroll-behavior-x: none;
+}
+
+/* 皮夾面板：面板色底（淺色微深紙色、深色墨色）＋細邊＋內縮虛線
+   縫邊（--stitch：淺色 85%、深色 72%；2026-12-27 使用者
+   「三處的縫線修飾都太不明顯，把縫線加粗」——列表標題、掃描
+   拍攝區與共用表單（手動新增／確認／編輯，CardForm.tsx）的
+   名片照片區塊共用，線寬 1.5px→2.5px
+   並提高不透明度，深淺皆明顯但不刺眼）。縫邊畫在 ::after，
+   內容需包一層 relative z-10 才不會被縫邊壓住。
+
+   .wallet-stitch 是無邊框版（2026-12-27 使用者「名片詳情摘要卡
+   上半部仿照列表標題面板，用縫線裝飾」）：摘要卡本身已有
+   paper-card 邊框與圓角，上半部只需面板底色＋縫邊，邊框由
+   外層卡片提供，避免雙邊。縫邊 ::after 與 .wallet-panel 共用
+   同一份規格（線寬／顏色／內縮），差別只在下方：同日使用者
+   「第二張圖的縫線不含下方，第一張圖的縫線請比照」——列表
+   標題面板的下方縫線被搜尋卡遮住、只見上／左／右三邊，
+   詳情摘要卡比照：不畫下方縫線，左右邊向下延伸到上半部
+   底緣（照片交界），像被照片遮住般收尾；無照片／桌機時
+   延伸到底部銅色條。其他 .wallet-panel 三處維持完整四邊。
+
+   .photo-stitch 是表單（CardForm.tsx）有照片時的版本
+   （2026-12-27 使用者先「縫線只框照片三邊」，同日寬畫面
+   檢視後改「框住四邊好了」）：原先整個照片區塊（含標題
+   與八個操作鈕）被四邊縫線框住，框太大、裝飾變邊框；
+   改只貼照片外框（外擴 9px）後三邊版在寬畫面（照片在
+   左欄、按鈕在右）缺底邊像沒收尾，故照片本身四邊完整
+   框住。照片區保留面板底色，標題與按鈕區回到一般紙卡；
+   無照片時沒有照片可框，維持 .wallet-panel 四邊縫線。
+   手機照片在上、按鈕在下，桌機照片在左欄、按鈕在右，
+   兩種排法縫線都只貼照片本身，不隨欄位高度延伸。列表
+   標題與詳情摘要卡的下方被遮住，維持三邊（見上）。 */
+.wallet-panel {
+  position: relative;
+  background: var(--panel-bg);
+  border: 1px solid var(--border);
+  color: var(--panel-text);
+}
+.wallet-stitch {
+  position: relative;
+  background: var(--panel-bg);
+  color: var(--panel-text);
+}
+.wallet-panel::after,
+.wallet-stitch::after {
+  content: "";
+  position: absolute;
+  inset: 9px;
+  border: 2.5px dashed var(--stitch);
+  border-radius: 20px;
+  pointer-events: none;
+}
+
+/* 詳情摘要卡上半縫線三邊版（見上方說明）：下方不畫，左右邊
+   延伸至底緣（照片交界）收尾，下方圓角一併取消，避免左右邊
+   在底端彎折。 */
+.wallet-stitch::after {
+  inset: 9px 9px 0;
+  border-bottom: none;
+  border-radius: 20px 20px 0 0;
+}
+
+/* 表單照片四邊縫線（見上方說明）：包住照片按鈕的外層，
+   縫邊在照片外擴 9px 處，四邊完整框住照片。照片區的
+   內距需大於 9px，縫邊才不貼卡片邊。 */
+.photo-stitch {
+  position: relative;
+}
+.photo-stitch::after {
+  content: "";
+  position: absolute;
+  inset: -9px;
+  border: 2.5px dashed var(--stitch);
+  border-radius: 20px;
+  pointer-events: none;
+}
+
+/* 紙卡：象牙卡面、細邊、柔和投影，像一張實體名片躺在桌面上。 */
+.paper-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  box-shadow: 0 2px 10px rgba(35, 32, 22, 0.08), 0 10px 28px rgba(35, 32, 22, 0.06);
+}
+
+/* 電話／Email／計數用等寬數字，排版像印刷品。 */
+.tnum {
+  font-variant-numeric: tabular-nums;
+}
+
+/* 底部固定列下內距（2026-12-27 使用者「手機版似乎在最底端的
+   空格較大？為何？」附截圖）：原 pb-safe 把主機回報的底部安全區
+   全數留白。使用者以主畫面捷徑開啟時沒有 Muse 分頁列，安全區
+   只是 iPhone 主畫面指示條區約 34px，再加上按鈕本身的 py-2.5，
+   標籤下方空出約 43px（大字級 zoom 下更明顯）；指示條只是疊在
+   空白上、不需整段避開。改為：主機有回報分頁列高度
+   （--bottom-padding，Muse App 內分頁列會疊在頁面上）時全數
+   預留、標籤不被分頁列遮住；沒有分頁列時安全區封頂 10px，
+   標籤距螢幕底約 20px，指示條落在留白內，按鈕觸控區不變。
+   桌機兩者皆為 0，不受影響。浮在底部列上方的 toast（原
+   bottom-safe-offset-24＝安全區＋96px）與筆劃索引（原
+   bottom-safe-offset-28＝安全區＋112px）同步改用同一基準加
+   原偏移，與導覽列的間距維持不變。 */
+.pb-bottom-bar {
+  padding-bottom: max(
+    var(--bottom-padding, 0px),
+    min(var(--twsa-safe-area-inset-bottom, 0px), 0.625rem)
+  );
+}
+.bottom-toast-offset {
+  bottom: calc(
+    max(
+        var(--bottom-padding, 0px),
+        min(var(--twsa-safe-area-inset-bottom, 0px), 0.625rem)
+      ) + 6rem
+  );
+}
+.bottom-index-offset {
+  bottom: calc(
+    max(
+        var(--bottom-padding, 0px),
+        min(var(--twsa-safe-area-inset-bottom, 0px), 0.625rem)
+      ) + 7rem
+  );
+}
+
+/* 主畫面捷徑（standalone）沒有 Muse 分頁列疊在頁面上，即使主機
+   仍回報 --bottom-padding 也不預留，安全區一律封頂 10px——
+   使用者截圖的空白正是這個情境。Muse App 內（非 standalone）
+   維持上方全數預留，標籤不被分頁列遮住。 */
+@media (display-mode: standalone) {
+  .pb-bottom-bar {
+    padding-bottom: min(var(--twsa-safe-area-inset-bottom, 0px), 0.625rem);
+  }
+  .bottom-toast-offset {
+    bottom: calc(min(var(--twsa-safe-area-inset-bottom, 0px), 0.625rem) + 6rem);
+  }
+  .bottom-index-offset {
+    bottom: calc(min(var(--twsa-safe-area-inset-bottom, 0px), 0.625rem) + 7rem);
+  }
+}
+
+@layer base {
+  button, [role="button"], select, summary, input:not([type="checkbox"], [type="radio"]) {
+    min-height: 2.5rem;
+  }
+
+  /* Placeholder example values must read as examples, not filled data:
+     far weaker than --text/--dim in both modes, still legible.
+     opacity: 1 undoes Firefox's default placeholder fade so the
+     token color is what actually renders everywhere. */
+  input::placeholder,
+  textarea::placeholder {
+    color: var(--placeholder);
+    opacity: 1;
+  }
+}
+
+/* 小字級（A- 小字，zoom 0.92，2026-12-25 使用者「現在的標準字型大小，
+   已經稍微偏大，請增加小的選項」；2026-12-27 倍率由 0.9 改 0.92）：
+   zoom 會把觸控目標一起縮小，
+   所以版面尺寸先除以 0.92 補償，實際觸控高度仍至少 48px。
+   行內文字連結（來源連結、QR SVG、訊息關閉鈕）以 data-compact-touch
+   豁免，避免撐高整行文字；筆劃索引鈕有 inline minHeight: 0，
+   不受此規則影響。方形圖示鈕（h-12 w-12）寬高一起補償維持正方形。 */
+.font-scale-small
+  :where(
+    button,
+    [role="button"],
+    select,
+    summary,
+    a,
+    input:not([type="checkbox"], [type="radio"])
+  ):not([data-compact-touch]) {
+  min-height: calc(48px / 0.92);
+}
+
+.font-scale-small :where(button, a).h-12.w-12 {
+  width: calc(48px / 0.92);
+  height: calc(48px / 0.92);
+}
+
+/* 清單列畫面外跳過版面／繪製（2026-12-28 code review P1，
+   1,000+ 張全量渲染）：content-visibility auto 讓瀏覽器只
+   渲染接近畫面的列，全部列仍在 DOM，筆劃索引跳轉與捲動
+   高亮不受影響（虛擬化會破壞兩者，故不用）。intrinsic
+   size 以列高約 76px 佔位，捲軸長度大致穩定。 */
+.card-row {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 76px;
+}
+
+/* 標籤篩選橫向捲動列（2026-12-31 使用者「太佔畫面了？」，
+   見 App.tsx 篩選列）：觸控裝置隱藏捲軸，右緣半露的標籤
+   本身就是可捲的提示；滑鼠裝置（hover＋精細指標）保留
+   細捲軸，否則沒有觸控橫滑、捲軸又被藏起來時，列尾標籤
+   無法用滑鼠捲到。 */
+.tag-scroll-row {
+  scrollbar-width: none;
+}
+.tag-scroll-row::-webkit-scrollbar {
+  display: none;
+}
+@media (hover: hover) and (pointer: fine) {
+  .tag-scroll-row {
+    scrollbar-width: thin;
+    scrollbar-color: var(--border) transparent;
+  }
+  .tag-scroll-row::-webkit-scrollbar {
+    display: block;
+    height: 6px;
+  }
+  .tag-scroll-row::-webkit-scrollbar-thumb {
+    background: var(--border);
+    border-radius: 3px;
+  }
+  .tag-scroll-row::-webkit-scrollbar-track {
+    background: transparent;
+  }
+}

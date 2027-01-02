@@ -1,0 +1,209 @@
+import { createHash } from "node:crypto";
+import {
+  closeSync,
+  existsSync,
+  openSync,
+  readFileSync,
+  readSync,
+  statSync,
+} from "node:fs";
+import { join } from "node:path";
+import { Database } from "bun:sqlite";
+import {
+  definePrivilegedContracts,
+  definePrivilegedHandlers,
+  z,
+} from "@hatch/space-sdk";
+import { isMonthlyBackupBlobKey } from "./monthlyBackupKey";
+
+/**
+ * The blob client can store bytes and hand out (relative) URLs, but it
+ * has no way to read bytes back inside a server action. These
+ * handlers read stored bytes from this artifact's own blob storage:
+ * readCardPhotoBytes feeds the read-only recheckCards action and
+ * monthly-backup packing; readMonthlyBackupChunk serves a stored
+ * monthly-backup zip back to the client in slices (the zip is tens
+ * of MB — fetching its blob URL from the page fails, verified
+ * 2026-12-26, while card-photo blob fetches work). They never write
+ * to the blob index, the object files, or the card database.
+ */
+export const privileged = definePrivilegedContracts({
+  readCardPhotoBytes: {
+    request: z.object({
+      spaceDir: z.string().min(1),
+      blobKey: z.string().min(1).max(200),
+    }),
+    response: z.object({
+      dataBase64: z.string(),
+      contentType: z.string(),
+    }),
+    timeoutMs: 30000,
+  },
+  listMonthlyBackupBlobKeys: {
+    request: z.object({
+      spaceDir: z.string().min(1),
+    }),
+    response: z.object({
+      keys: z.array(z.string()),
+    }),
+    timeoutMs: 30000,
+  },
+  readMonthlyBackupChunk: {
+    request: z.object({
+      spaceDir: z.string().min(1),
+      blobKey: z.string().min(1).max(200),
+      offset: z.number().int().min(0),
+      length: z.number().int().min(1).max(4_000_000),
+    }),
+    response: z.object({
+      dataBase64: z.string(),
+      totalBytes: z.number(),
+    }),
+    timeoutMs: 30000,
+  },
+});
+
+const MAX_PHOTO_BYTES = 12_000_000;
+
+// Locate a blob's object file. Current blob storage shards object
+// bytes by SHA-256 of the logical key; legacy blobs live directly
+// under objects/<key>. Reading the object file directly avoids
+// opening the WAL blob index read-only, which can fail when SQLite
+// cannot create its -shm sidecar in the privileged process; the
+// index is only a fallback. The key always comes from a stored row
+// (never from the action's caller) and callers validate its shape
+// before this runs.
+function findObjectFile(
+  spaceDir: string,
+  blobKey: string,
+): { objectPath: string; contentType: string | null } {
+  const objectsDir = join(spaceDir, "blobs", "objects");
+  const objectId = createHash("sha256").update(blobKey, "utf8").digest("hex");
+  const directCandidates = [
+    join(objectsDir, objectId.slice(0, 2), objectId),
+    join(objectsDir, blobKey),
+  ];
+  for (const objectPath of directCandidates) {
+    if (existsSync(objectPath)) {
+      return { objectPath, contentType: null };
+    }
+  }
+
+  const indexPath = join(spaceDir, "blobs", "index.sqlite");
+  const db = new Database(indexPath, { readonly: true });
+  try {
+    const row = db
+      .query("SELECT object_id, content_type FROM blobs WHERE key = ?")
+      .get(blobKey) as {
+      object_id: string | null;
+      content_type: string | null;
+    } | null;
+    if (!row) {
+      throw new Error("找不到檔案。");
+    }
+    const indexedId = row.object_id ?? "";
+    const objectPath = /^[0-9a-f]{64}$/.test(indexedId)
+      ? join(objectsDir, indexedId.slice(0, 2), indexedId)
+      : join(objectsDir, blobKey);
+    return { objectPath, contentType: row.content_type };
+  } finally {
+    db.close();
+  }
+}
+
+export const privilegedHandlers = definePrivilegedHandlers(privileged, {
+  readCardPhotoBytes(args) {
+    // Only this artifact's own card-photo keys are readable.
+    // Reject anything that could escape the blob object directory.
+    if (
+      !/^cards\/[A-Za-z0-9][A-Za-z0-9._-]*\.(?:jpg|jpeg|png)$/.test(
+        args.blobKey,
+      ) ||
+      args.blobKey.includes("..")
+    ) {
+      throw new Error("不支援的名片照片位置。");
+    }
+    let found: { objectPath: string; contentType: string | null };
+    try {
+      found = findObjectFile(args.spaceDir, args.blobKey);
+    } catch {
+      throw new Error("找不到這張名片的照片檔案。");
+    }
+    const size = statSync(found.objectPath).size;
+    if (size > MAX_PHOTO_BYTES) {
+      throw new Error("名片照片檔案過大，無法重新辨識。");
+    }
+    const bytes = readFileSync(found.objectPath);
+    return {
+      dataBase64: bytes.toString("base64"),
+      contentType:
+        found.contentType ||
+        (args.blobKey.toLowerCase().endsWith(".png")
+          ? "image/png"
+          : "image/jpeg"),
+    };
+  },
+
+  listMonthlyBackupBlobKeys(args) {
+    // Keys of stored monthly-backup zips, for orphan cleanup after
+    // a successful create (a failed create can leave its zip
+    // behind). Best-effort: if the blob index cannot be opened
+    // read-only (WAL sidecar), report none and cleanup is skipped
+    // rather than failing the backup that just succeeded.
+    try {
+      const indexPath = join(args.spaceDir, "blobs", "index.sqlite");
+      const db = new Database(indexPath, { readonly: true });
+      try {
+        const rows = db
+          .query(
+            "SELECT key FROM blobs WHERE key LIKE 'backups/monthly-%'",
+          )
+          .all() as { key: string }[];
+        return {
+          keys: rows
+            .map((row) => row.key)
+            // 共用 key 判定（含隨機後綴的新格式與無後綴的
+            // 舊格式，見 monthlyBackupKey.ts）。
+            .filter((key) => isMonthlyBackupBlobKey(key)),
+        };
+      } finally {
+        db.close();
+      }
+    } catch {
+      return { keys: [] };
+    }
+  },
+
+  readMonthlyBackupChunk(args) {
+    // Only monthly-backup zip keys written by createMonthlyBackup
+    // (shared check in monthlyBackupKey.ts — the random-suffix keys
+    // written since 2026-12-27 and the older suffix-less keys both
+    // download; a hand-copied regex here once rejected the new
+    // format and would have broken the next monthly backup).
+    if (!isMonthlyBackupBlobKey(args.blobKey)) {
+      throw new Error("不支援的月備份位置。");
+    }
+    let found: { objectPath: string; contentType: string | null };
+    try {
+      found = findObjectFile(args.spaceDir, args.blobKey);
+    } catch {
+      throw new Error("找不到這份月備份檔案。");
+    }
+    const totalBytes = statSync(found.objectPath).size;
+    if (args.offset >= totalBytes) {
+      return { dataBase64: "", totalBytes };
+    }
+    const length = Math.min(args.length, totalBytes - args.offset);
+    const buffer = Buffer.alloc(length);
+    const fd = openSync(found.objectPath, "r");
+    try {
+      const read = readSync(fd, buffer, 0, length, args.offset);
+      return {
+        dataBase64: buffer.subarray(0, read).toString("base64"),
+        totalBytes,
+      };
+    } finally {
+      closeSync(fd);
+    }
+  },
+});

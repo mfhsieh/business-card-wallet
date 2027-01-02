@@ -1,0 +1,13 @@
+node_modules/
+.bun-cache/
+dist/
+tmp/
+
+*.tsbuildinfo*
+.env*
+!.env.example
+*.db*
+*.zip
+*.vcf
+
+.local-space/

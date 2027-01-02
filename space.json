@@ -1,0 +1,8 @@
+{
+  "description": "Business Card Wallet（名片快手）：專為 Muse Space 打造的全端名片管理空間，拍下或上傳實體名片由 Muse 內建 AI 辨識整理，建立可搜尋、可查詢背景、可分享與備份的個人名片皮夾，無需自備 API 金鑰或主機。",
+  "entry": "client/dist/index.html",
+  "name": "名片快手",
+  "platformVersion": 33,
+  "runtime": "typescript",
+  "slug": "ming-pian-kuai-shou"
+}
