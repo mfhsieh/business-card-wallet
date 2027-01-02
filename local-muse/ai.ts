@@ -364,8 +364,10 @@ async function runDeepResearchTask(
 }
 
 async function runMonthlyBackupSlimTask(
+  prompt: string,
   invokeAction: InvokeActionFn,
 ): Promise<void> {
+  const monthKey = prompt.match(/monthKey:\s*"(\d{4}-\d{2})"/)?.[1];
   for (let round = 0; round < 3; round++) {
     for (let i = 0; i < 12; i++) {
       const prime = await invokeAction("primeSlimPlanCache", {});
@@ -374,6 +376,7 @@ async function runMonthlyBackupSlimTask(
     const created = await invokeAction("createMonthlyBackup", {
       force: true,
       continuation: true,
+      ...(monthKey ? { monthKey } : {}),
     });
     if ((created?.slimPending ?? 0) <= 0) {
       console.log(
@@ -413,7 +416,7 @@ export function createAiSpawnTask(invokeAction: InvokeActionFn) {
             cfg.geminiModel,
           );
         } else if (expectsAction === "createMonthlyBackup") {
-          await runMonthlyBackupSlimTask(invokeAction);
+          await runMonthlyBackupSlimTask(prompt, invokeAction);
         } else {
           console.warn(
             `[local-muse/agent] 未支援的 expectsAction：${expectsAction || "(none)"}`,

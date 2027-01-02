@@ -1,4 +1,5 @@
 import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
 import type { z } from "zod";
 import type { ActionDef, ActionsModule } from "./index";
 
@@ -93,8 +94,9 @@ function extractFieldProps(schema: any): any {
 
 // Executed as a Bun macro at bundle time (`with { type: "macro" }`).
 export function actionFields<T extends ActionsModule>(): ActionFieldsMap<T> {
-  const rootDir = new URL("../..", import.meta.url).pathname;
-  const actionsPath = `${rootDir}server/src/actions.ts`;
+  const actionsPath = fileURLToPath(
+    new URL("../../server/src/actions.ts", import.meta.url),
+  );
   const req = createRequire(import.meta.url);
   const mod = req(actionsPath) as { Actions?: ActionsModule };
   const actions = mod.Actions ?? {};

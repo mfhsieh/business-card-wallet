@@ -216,32 +216,27 @@ const MIME_TYPES: Record<string, string> = {
 };
 
 const sqlite = initDatabase(SPACE_DIR);
-let batchTail: Promise<unknown> = Promise.resolve();
+const runSyncBatch = sqlite.transaction((statements: ReadonlyArray<any>) => {
+  const results: unknown[] = [];
+  for (const stmt of statements) {
+    // drizzle-orm/bun-sqlite is synchronous underneath; calling
+    // _prepare().execute() inside sqlite.transaction() never yields to the
+    // event loop, so concurrent non-batch writes cannot interleave into this tx.
+    if (typeof stmt?._prepare === "function") {
+      results.push(stmt._prepare().execute());
+    } else if (typeof stmt?.all === "function") {
+      results.push(stmt.all());
+    } else if (typeof stmt?.run === "function") {
+      results.push(stmt.run());
+    } else {
+      throw new Error("[local-muse] 不支援的 batch statement 類型。");
+    }
+  }
+  return results;
+});
 const dbInstance = Object.assign(drizzle(sqlite, { schema }), {
   async batch(statements: ReadonlyArray<any>): Promise<unknown[]> {
-    // Serialize transactions on this single SQLite connection so concurrent
-    // async requests never nest BEGIN or rollback another request's tx.
-    const run = async (): Promise<unknown[]> => {
-      const results: unknown[] = [];
-      sqlite.exec("BEGIN;");
-      try {
-        for (const stmt of statements) {
-          results.push(await stmt);
-        }
-        sqlite.exec("COMMIT;");
-        return results;
-      } catch (err) {
-        try {
-          sqlite.exec("ROLLBACK;");
-        } catch {
-          // Ignore rollback error if transaction was already closed.
-        }
-        throw err;
-      }
-    };
-    const next = batchTail.then(run, run);
-    batchTail = next.catch(() => undefined);
-    return next;
+    return runSyncBatch(statements);
   },
 });
 const blobStore = initBlobStore(SPACE_DIR);
@@ -381,8 +376,11 @@ const server = Bun.serve({
           { status: 415 },
         );
       }
+      let body: { action?: string; args?: unknown };
+      let actionDef: any;
+      let parsedArgs: unknown;
       try {
-        const body = (await req.json()) as {
+        body = (await req.json()) as {
           action?: string;
           args?: unknown;
         };
@@ -396,9 +394,17 @@ const server = Bun.serve({
             { status: 404 },
           );
         }
+        actionDef = (Actions as Record<string, any>)[actionName];
+        parsedArgs = actionDef.request.parse(body.args ?? {});
+      } catch (err) {
+        const message =
+          err instanceof Error ? err.message : "請求格式錯誤。";
+        const status =
+          err instanceof ZodError || err instanceof SyntaxError ? 400 : 500;
+        return Response.json({ error: message }, { status });
+      }
 
-        const actionDef = (Actions as Record<string, any>)[actionName];
-        const parsedArgs = actionDef.request.parse(body.args ?? {});
+      try {
         const allowedPrivileged = new Set<string>(
           Array.isArray(actionDef.privileged)
             ? actionDef.privileged.map((c: { name: string }) => c.name)
@@ -422,9 +428,8 @@ const server = Bun.serve({
       } catch (err) {
         const message =
           err instanceof Error ? err.message : "伺服器處理請求時發生錯誤。";
-        const status = err instanceof ZodError || err instanceof SyntaxError ? 400 : 500;
         console.error("[local-muse] Action error:", err);
-        return Response.json({ error: message }, { status });
+        return Response.json({ error: message }, { status: 500 });
       }
     }
 
