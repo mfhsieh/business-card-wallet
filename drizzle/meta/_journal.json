@@ -36,6 +36,13 @@
       "when": 1798866000000,
       "tag": "0005_query_indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "6",
+      "when": 1798897792286,
+      "tag": "0006_query_indexes_category_search_version",
+      "breakpoints": true
     }
   ]
 }

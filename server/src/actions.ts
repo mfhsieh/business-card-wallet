@@ -34,8 +34,12 @@ import { toCardOut, deriveStoredCard, deriveEnglishNameParts, englishNameOf, der
 import { recognizeSchema, recognizeCardImage } from "./recognize";
 import { type RecheckDiff, storedCardFields, compareCardFields } from "./recheckCompare";
 import { backgroundIndexText, ensureSearchIndex, fetchFullCardsByIds, fetchSummaryCardsByIds, importExistingColumns, loadFilteredPage, loadSummaryPage, listRequest, cardSummaryOut, pageMetaOut, searchableColumns, searchIndexColumns, type SummaryRow } from "./cardQuery";
-import { cardIdentityKey } from "./importIdentity";
-import { type ImportPhotoIssue, type SanitizedImportCard, sanitizeImportCard, importCardLabel } from "./importSanitize";
+import {
+  cardIdentityKey,
+  findUniqueCompatibleCard,
+  mergeMissingCardFields,
+} from "./importIdentity";
+import { type ImportPhotoIssue, type SanitizedImportCard, sanitizeImportCard, importCardLabel, estimateImportPayloadChars, IMPORT_BATCH_MAX_PAYLOAD_CHARS, IMPORT_BATCH_TIME_BUDGET_MS } from "./importSanitize";
 import {
   fitBackground,
   hasSubstantivePersonBackground,
@@ -45,8 +49,11 @@ import {
   isSafeHttpsUrl,
 } from "./backgroundText";
 import {
+  isResearchInFlight,
   isStaleResearch,
   isSupersededWrite,
+  researchSupersededByFieldChange,
+  supersedingResearchMarker,
   PENDING_WINDOW_MS,
   researchWindowMs,
   SEARCHING_WINDOW_MS,
@@ -82,6 +89,7 @@ import {
   selectBackupVolumesToDelete,
   selectOrphanBackupBlobKeys,
   serializeSlimPlanCache,
+  shouldReplaceMonthlyBackup,
   slimPlanCacheKey,
   taipeiDateParts,
   type MonthlyPhotoPlan,
@@ -124,6 +132,16 @@ const monthlyBackupOut = z.object({
   sha256: z.string(),
   createdAt: z.string(),
 });
+
+
+function randomToken(length = 10): string {
+  const bytes = new Uint8Array(Math.ceil(length / 2));
+  crypto.getRandomValues(bytes);
+  return [...bytes]
+    .map((byte) => byte.toString(16).padStart(2, "0"))
+    .join("")
+    .slice(0, length);
+}
 
 type MonthlyBackupRow = typeof schema.monthlyBackups.$inferSelect;
 
@@ -915,9 +933,7 @@ export const Actions = {
           });
           const enhancedBytes = enhancePhotoToJpeg(plan.image);
 
-          const stamp = `${Date.now()}-${Math.random()
-            .toString(36)
-            .slice(2, 10)}`;
+          const stamp = `${Date.now()}-${randomToken(10)}`;
           // A card with no stored original （某名片：the
           // cropped display is all there is) first keeps a verbatim
           // copy of the current display as its original, so 還原原圖
@@ -1146,9 +1162,7 @@ export const Actions = {
             const rotatedDisplayBytes = encodeJpegPhoto(
               rotateRgbaQuarterTurns(display, args.degreesClockwise),
             );
-            const stamp = `${Date.now()}-${Math.random()
-              .toString(36)
-              .slice(2, 10)}`;
+            const stamp = `${Date.now()}-${randomToken(10)}`;
             const newDisplayKey = `cards/${row.id}-rotated-${stamp}.jpg`;
             await ctx.blobs.put(newDisplayKey, rotatedDisplayBytes, {
               contentType: "image/jpeg",
@@ -1394,7 +1408,7 @@ export const Actions = {
           }
           writtenKey =
             `cards/${row.id}-thumb-${Date.now()}-` +
-            `${Math.random().toString(36).slice(2, 8)}.jpg`;
+            `${randomToken(8)}.jpg`;
           await ctx.blobs.put(writtenKey, thumbBytes, {
             contentType: "image/jpeg",
           });
@@ -1449,7 +1463,7 @@ export const Actions = {
   }),
 
   saveCard: defineAction({
-    description: "儲存一張名片（新增或更新），可附上或刪除名片照片；回報是否與既有名片重複。更新既有名片時可帶 expectedVersion（載入時的版本），版本不符表示已被其他更新取代、本次不儲存以免覆寫；新增時可帶 idempotencyKey，重試同一 key 回傳第一次建立的名片而不重複新增。",
+    description: "儲存一張名片（新增或更新），可附上或刪除名片照片；回報是否與既有名片重複。更新既有名片時可帶 expectedVersion（載入時的版本），版本不符表示已被其他更新取代、本次不儲存以免覆寫；新增時可帶 idempotencyKey，重試同一 key 套用到第一次建立的同一張名片而不重複新增。",
     request: z.object({
       id: z.number().int().positive().nullable().default(null),
       fields: cardFields,
@@ -1497,8 +1511,9 @@ export const Actions = {
       // Idempotency key for a NEW card (scan queue item / manual
       // draft, generated once per draft and reused on retry):
       // if the first save committed but its response was lost,
-      // the retry returns that card instead of inserting a
-      // duplicate. Ignored when updating an existing id.
+      // the retry updates that same card with the latest payload
+      // instead of inserting a duplicate or silently keeping the
+      // old content. Ignored when updating an existing id.
       idempotencyKey: z.string().trim().min(1).max(100).nullable().default(null),
     }),
     response: z.object({
@@ -1518,6 +1533,7 @@ export const Actions = {
       }
       const now = new Date();
       let id = args.id;
+      let expectedVersion = args.expectedVersion;
       let existing: CardRow | null = null;
       if (id) {
         const [row] = await db
@@ -1567,37 +1583,37 @@ export const Actions = {
 
       if (
         existing &&
-        args.expectedVersion !== null &&
-        existing.version !== args.expectedVersion
+        expectedVersion !== null &&
+        existing.version !== expectedVersion
       ) {
         throw new Error(
           "這張名片已在其他地方更新（背景查詢、追蹤信草稿或另一裝置），為避免覆寫新資料，本次未儲存。請重新開啟這張名片確認內容後再編輯。",
         );
       }
       // Idempotent replay: this draft already committed once
-      // (its response was lost) — return that card, write
-      // nothing, and still report duplicates against the rest.
+      // (its response was lost). The key identifies the same
+      // card, so continue as an update of that card with the
+      // latest payload instead of silently returning the old
+      // content — a scan-queue item manually corrected after a
+      // save timeout must have its corrections applied, while a
+      // plain retry rewrites the same content onto the same card
+      // and never inserts a duplicate. The update is conditional
+      // on the replayed row version, so a concurrent newer write
+      // is still refused rather than overwritten.
       if (!id && args.idempotencyKey) {
         const replay = allRows.find(
           (r) => r.saveRequestId === args.idempotencyKey,
         );
         if (replay) {
-          const normReplay = (v: string) =>
-            v.replace(/[\s-]/g, "").toLowerCase();
-          return {
-            id: replay.id,
-            duplicates: allRows
-              .filter((r) => r.id !== replay.id)
-              .filter(
-                (r) =>
-                  (f.email.trim() && normReplay(r.email) === normReplay(f.email)) ||
-                  (f.mobile.trim() &&
-                    phoneIdentityKey(r.mobile) === phoneIdentityKey(f.mobile)),
-              )
-              .map((r) => r.name || englishNameOf(r) || r.company || `#${r.id}`),
-            version: replay.version,
-            updatedAt: replay.updatedAt.toISOString(),
-          };
+          const [row] = await db
+            .select()
+            .from(schema.cards)
+            .where(eq(schema.cards.id, replay.id));
+          if (row) {
+            id = row.id;
+            existing = row;
+            expectedVersion = row.version;
+          }
         }
       }
 
@@ -1619,6 +1635,14 @@ export const Actions = {
       ];
       let originalImageBase64 = args.originalImageBase64;
       let cropQuad = args.cropQuad;
+      // Explicit precedence: a replacement display photo wins
+      // over removePhoto; otherwise removal wins over an
+      // original-only payload, so no orphan original is stored
+      // beside a supposedly deleted display photo.
+      if (args.removePhoto && !args.imageBase64) {
+        originalImageBase64 = null;
+        cropQuad = null;
+      }
       if (args.imageBase64) {
         if (!originalImageBase64 && !existing?.originalImageBlobKey) {
           // No original supplied and none stored: the display
@@ -1652,10 +1676,7 @@ export const Actions = {
       // a failed delete leaves an unreferenced blob, never a
       // dangling reference.
       const removingPhoto = Boolean(
-        args.removePhoto &&
-          !args.imageBase64 &&
-          !originalImageBase64 &&
-          existing,
+        args.removePhoto && !args.imageBase64 && existing,
       );
       let imageBytes: Uint8Array | null = null;
       let originalBytes: Uint8Array | null = null;
@@ -1687,7 +1708,7 @@ export const Actions = {
       if (originalBytes && !originalType) {
         throw new Error("原圖格式不支援，請使用 JPEG 或 PNG 照片再儲存。");
       }
-      const stamp = `${now.getTime()}-${Math.random().toString(36).slice(2, 10)}`;
+      const stamp = `${now.getTime()}-${randomToken(10)}`;
       const imageExt = imageType?.ext ?? "jpg";
       const newImageKey = imageBytes
         ? `cards/${id ?? "new"}-${stamp}.${imageExt}`
@@ -1770,6 +1791,18 @@ export const Actions = {
         // 「預先準備索引：存成欄位，異動時更新」）。
         const rowValues = toRowValues(f);
         const indexColumns = searchIndexColumns(rowValues);
+        const researchColumns =
+          existing &&
+          isResearchInFlight(existing.backgroundResearchStatus) &&
+          researchSupersededByFieldChange(deriveStoredCard(existing), f)
+            ? {
+                backgroundResearchStatus: "",
+                backgroundResearchStartedAt: supersedingResearchMarker(
+                  existing.backgroundResearchStartedAt,
+                  now,
+                ),
+              }
+            : {};
         if (id) {
           const updated = await db
             .update(schema.cards)
@@ -1777,14 +1810,15 @@ export const Actions = {
               ...rowValues,
               ...indexColumns,
               ...photoColumns,
+              ...researchColumns,
               version: bumpCardVersion,
               updatedAt: now,
             })
             .where(
-              args.expectedVersion !== null
+              expectedVersion !== null
                 ? and(
                     eq(schema.cards.id, id),
-                    eq(schema.cards.version, args.expectedVersion),
+                    eq(schema.cards.version, expectedVersion),
                   )
                 : eq(schema.cards.id, id),
             )
@@ -1796,7 +1830,7 @@ export const Actions = {
           const savedRow = updated[0];
           if (!savedRow) {
             throw new Error(
-              args.expectedVersion !== null
+              expectedVersion !== null
                 ? "這張名片已在其他地方更新（背景查詢、追蹤信草稿或另一裝置），為避免覆寫新資料，本次未儲存。請重新開啟這張名片確認內容後再編輯。"
                 : "找不到這張名片，可能已被刪除。",
             );
@@ -2183,6 +2217,15 @@ export const Actions = {
     privileged: [privileged.readCardPhotoBytes],
     async handler(ctx, args) {
       assertOwner(ctx);
+      if (
+        estimateImportPayloadChars(args.cards) >
+        IMPORT_BATCH_MAX_PAYLOAD_CHARS
+      ) {
+        throw new Error(
+          "本批匯入資料過大，請分批匯入；已匯入的名片不會重複建立。",
+        );
+      }
+      const importStartedAt = Date.now();
       const db = ctx.db<typeof schema>();
       // 既有名片只讀匯入判定需要的欄位（2027-01-02 code
       // review 殘餘項擴展性：原全表全欄位讀取，含搜尋索引
@@ -2213,27 +2256,32 @@ export const Actions = {
         photoPending: boolean;
         fields: CardFields;
         backgroundSources: { title: string; url: string }[];
+        backgroundResearchStatus: string;
+        backgroundResearchStartedAt: Date | null;
       };
       const seen = new Map<string, PhotoTarget>();
+      const allTargets: PhotoTarget[] = [];
       // Same-address district candidates: existing cards first, then
       // each card imported in this batch (2026-12-26 user decision).
       const addressCandidates: CardFields[] = [];
       for (const row of existing) {
         const existingFields = storedCardFields(row);
         addressCandidates.push(existingFields);
+        const target: PhotoTarget = {
+          id: row.id,
+          version: row.version,
+          imageBlobKey: row.imageBlobKey,
+          originalImageBlobKey: row.originalImageBlobKey,
+          thumbBlobKey: row.thumbBlobKey,
+          photoPending: row.photoPending === 1,
+          fields: existingFields,
+          backgroundSources: parseStoredSources(row.backgroundSources),
+          backgroundResearchStatus: row.backgroundResearchStatus,
+          backgroundResearchStartedAt: row.backgroundResearchStartedAt,
+        };
+        allTargets.push(target);
         const existingKey = cardIdentityKey(existingFields);
-        if (!seen.has(existingKey)) {
-          seen.set(existingKey, {
-            id: row.id,
-            version: row.version,
-            imageBlobKey: row.imageBlobKey,
-            originalImageBlobKey: row.originalImageBlobKey,
-            thumbBlobKey: row.thumbBlobKey,
-            photoPending: row.photoPending === 1,
-            fields: existingFields,
-            backgroundSources: parseStoredSources(row.backgroundSources),
-          });
-        }
+        if (!seen.has(existingKey)) seen.set(existingKey, target);
       }
 
       let imported = 0;
@@ -2301,7 +2349,7 @@ export const Actions = {
         bytes = stripPhotoMetadata(bytes);
         const blobKey =
           `cards/${target.id}-${kind === "original" ? "original-" : ""}` +
-          `${now.getTime()}-${Math.random().toString(36).slice(2, 8)}.` +
+          `${now.getTime()}-${randomToken(8)}.` +
           validated.ext;
         try {
           await ctx.blobs.put(blobKey, bytes, {
@@ -2415,7 +2463,7 @@ export const Actions = {
         }
         const blobKey =
           `cards/${target.id}-thumb-${now.getTime()}-` +
-          `${Math.random().toString(36).slice(2, 8)}.${thumb.ext}`;
+          `${randomToken(8)}.${thumb.ext}`;
         try {
           await ctx.blobs.put(blobKey, thumb.bytes, {
             contentType: thumb.contentType,
@@ -2668,6 +2716,19 @@ export const Actions = {
         return owed;
       };
       for (let index = 0; index < args.cards.length; index++) {
+        if (
+          index > 0 &&
+          Date.now() - importStartedAt > IMPORT_BATCH_TIME_BUDGET_MS
+        ) {
+          for (let rest = index; rest < args.cards.length; rest++) {
+            skip(
+              rest,
+              importCardLabel(args.cards[rest]),
+              "本批處理時間已達上限，請重新匯入同一檔案續傳",
+            );
+          }
+          break;
+        }
         const rawItem = args.cards[index];
         // One bad record must never abort the batch: every step for
         // this card runs inside the try, and any failure skips just
@@ -2694,7 +2755,8 @@ export const Actions = {
             continue;
           }
           const key = cardIdentityKey(f);
-          const duplicate = seen.get(key);
+          const duplicate =
+            seen.get(key) ?? findUniqueCompatibleCard(allTargets, f);
           if (duplicate) {
             // Same card already held: skip it only when the
             // import has nothing the existing card lacks. A
@@ -2728,32 +2790,14 @@ export const Actions = {
                 (issue.kind === "display" && needsDisplay) ||
                 (issue.kind === "original" && needsOriginal),
             );
-            // Fill missing fields from the import (2026-12-27
-            // code review P1): annotations and any identity
-            // field the existing card lacks come over; a field
-            // both sides hold with different values is never
-            // overwritten — the existing card wins and the
-            // record still counts as the same card.
-            const scalarFillKeys = [
-              "surname", "givenName", "middleName", "namePrefix",
-              "nameSuffix", "surnameEn", "givenNameEn", "companyEn",
-              "departmentEn", "titleEn", "taxId", "country",
-              "category", "notes", "emailSubject", "emailBody",
-            ] as const;
-            const merged: CardFields = { ...duplicate.fields };
-            let fieldFilled = false;
-            for (const key of scalarFillKeys) {
-              if (!merged[key].trim() && f[key].trim()) {
-                merged[key] = f[key];
-                fieldFilled = true;
-              }
-            }
-            for (const key of ["phones", "faxes", "emails", "urls"] as const) {
-              if (merged[key].length === 0 && f[key].length > 0) {
-                merged[key] = f[key] as never;
-                fieldFilled = true;
-              }
-            }
+            // Fill missing fields from the import: identity and
+            // address fields the existing card lacks, contact/tag
+            // unions, and annotations. Existing values win; a
+            // compatible-but-not-identical record reaches here
+            // only through findUniqueCompatibleCard above.
+            const { merged, filled: mergedFilled } =
+              mergeMissingCardFields(duplicate.fields, f);
+            let fieldFilled = mergedFilled;
             let mergedSources = duplicate.backgroundSources;
             if (!merged.background.trim() && f.background.trim()) {
               const aligned = fitBackground(f.background, item.backgroundSources);
@@ -2787,14 +2831,34 @@ export const Actions = {
             if (fieldFilled) {
               const derived = deriveCardFields(merged);
               const derivedRow = toRowValues(derived);
+              const supersedeResearch =
+                isResearchInFlight(duplicate.backgroundResearchStatus) &&
+                researchSupersededByFieldChange(duplicate.fields, derived);
+              const researchMarker = supersedeResearch
+                ? supersedingResearchMarker(
+                    duplicate.backgroundResearchStartedAt,
+                    now,
+                  )
+                : null;
               await conditionalCardUpdate(duplicate, {
                 ...derivedRow,
                 // 補入的欄位／背景同步進已存搜尋索引。
                 ...searchIndexColumns(derivedRow),
                 backgroundSources: JSON.stringify(mergedSources),
+                ...(researchMarker
+                  ? {
+                      backgroundResearchStatus: "",
+                      backgroundResearchStartedAt: researchMarker,
+                    }
+                  : {}),
               });
+              if (researchMarker) {
+                duplicate.backgroundResearchStatus = "";
+                duplicate.backgroundResearchStartedAt = researchMarker;
+              }
               duplicate.fields = derived;
               duplicate.backgroundSources = mergedSources;
+              seen.set(cardIdentityKey(derived), duplicate);
               fieldsRestored++;
             }
             if (args.phase === "text") {
@@ -2878,10 +2942,13 @@ export const Actions = {
               (expectOf(item).display || expectOf(item).original),
             fields: f,
             backgroundSources: sources,
+            backgroundResearchStatus: "",
+            backgroundResearchStartedAt: null,
           };
           // Register before photo writes so a later identical
           // record in this batch fills any photo that fails here.
           seen.set(key, target);
+          allTargets.push(target);
           if (args.phase === "text") {
             await syncPhotoPending(target, item, index);
             continue;
@@ -3302,6 +3369,7 @@ export const Actions = {
               nameHit,
               companyHit,
               deptHit,
+              department: row.department,
               title: row.title,
               titleHit,
               cardDomainHit,
@@ -4555,7 +4623,7 @@ export const Actions = {
         const blobKey = buildMonthlyBackupBlobKey(
           monthKey,
           now.getTime(),
-          Math.random().toString(36).slice(2, 10),
+          randomToken(10),
         );
         await ctx.blobs.put(blobKey, zipBytes, {
           contentType: "application/zip",
@@ -4612,6 +4680,25 @@ export const Actions = {
           await ctx.blobs.delete(meta.blobKey).catch(() => undefined);
         }
       };
+      const newPhotosMissing = volumeMetas.reduce(
+        (sum, meta) => sum + meta.photosMissing,
+        0,
+      );
+      if (
+        !shouldReplaceMonthlyBackup(
+          existingRows.map((row) => row.photosMissing),
+          newPhotosMissing,
+        )
+      ) {
+        const existingPhotosMissing = existingRows.reduce(
+          (sum, row) => sum + row.photosMissing,
+          0,
+        );
+        await discardVolumes();
+        throw new Error(
+          `本次月備份有 ${newPhotosMissing} 張照片讀取失敗，多於既有備份的 ${existingPhotosMissing} 張；已保留既有備份，未取代。請稍後再試。`,
+        );
+      }
       let savedVolumes: MonthlyBackupRow[];
       try {
         const currentRows = await db

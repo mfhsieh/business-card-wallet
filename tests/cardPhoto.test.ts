@@ -6,6 +6,7 @@
 // round-trip, PNG/EXIF refusal.
 import { describe, expect, test } from "bun:test";
 import {
+  framingMetricsRgba,
   isFullFrameQuad,
   rotateCropQuad,
   rotateRgbaQuarterTurns,
@@ -110,6 +111,26 @@ describe("sameFramingRgba", () => {
     expect(sameFramingRgba(a, b)).toBe(true);
     const desk = makeOriginal().original;
     expect(sameFramingRgba(a, desk)).toBe(false);
+  });
+
+  test("small colour patch fails the block check despite low mean", () => {
+    const a = makeCard(560, 320);
+    const b = makeCard(560, 320);
+    // A logo-sized saturated patch: whole-image mean stays tiny,
+    // but one thumbnail block differs strongly (H1).
+    for (let y = 200; y < 240; y++) {
+      for (let x = 420; x < 480; x++) {
+        const idx = (y * b.width + x) * 4;
+        b.data[idx] = 255;
+        b.data[idx + 1] = 0;
+        b.data[idx + 2] = 0;
+      }
+    }
+    const metrics = framingMetricsRgba(a, b);
+    expect(metrics?.mean).toBeLessThan(5);
+    expect(metrics?.blockMax).toBeGreaterThan(12);
+    expect(sameFramingRgba(a, b)).toBe(false);
+    expect(framingMetricsRgba(a, a)).toEqual({ mean: 0, blockMax: 0 });
   });
 
   test("quarter-turned display does not match the plain warp", () => {

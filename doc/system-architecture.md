@@ -57,7 +57,7 @@ flowchart TB
 | `server/.generated/` | 平台產生的 privileged action 合約 |
 | `drizzle/` | SQLite migrations（baseline＋增量，見 §5） |
 | `doc/` | 本文件 |
-| `tests/` | 單元測試（月備份補跑判斷等；重建空間時不必複製） |
+| `tests/` | 單元測試與 `tests/tsconfig.json`（`bun run typecheck` 一併檢查；重建空間時不必複製） |
 | `space.json` | Space 名稱、slug、runtime 與入口 |
 | `package.json` / `bun.lock` / `bunfig.toml` | Bun 套件與建置設定 |
 | `README.md` / `LICENSE` | 使用與重建說明、CC BY-NC-SA 4.0 授權 |
@@ -108,19 +108,21 @@ flowchart TB
 
 - `normalize.ts` / `deriveCard.ts`：台灣電話（儲存 `+886`、顯示還原台灣習慣）、0800／0809 客服專線、地址組成（街道含樓層、延伸地址只放建築物名稱）、姓名與英文姓名拆分、衍生顯示欄位同步、資料不變式檢查。
 - `recognize.ts`：組裝辨識提示並解析 Muse 內建 AI 回傳，額外資訊收進備註。
-- `backgroundText.ts` / `researchLifecycle.ts`：背景文字整理、引用對齊、查無不覆蓋既有紀錄、深入查詢 60 分鐘視窗與條件式寫回（防舊結果覆蓋）。
-- `cardPhoto.ts` / `thumbnail.ts` / `enhanceExisting.ts`：透視 warp、影像強化、192px 縮圖、warp 重建比對（月備份瘦身判定）。
-- `monthlyBackup.ts`：補跑判斷、zip 打包（`data.json` 與 `contacts.vcf` 壓縮、照片不重新編碼）、串流分卷規劃（`BackupVolumePlanner` 為唯一分卷規則，逐卷打包釋放記憶體）、瘦身計畫與快取、SHA-256、保留最近三期備份。
-- `importSanitize.ts` / `importIdentity.ts` / `cardSchema.ts` / `cardQuery.ts` / `pagination.ts`：匯入清理（含多標籤清理）與欄位上限、匯入重複判定身分鍵（整卡比對，同人不同名片照常匯入）、共用 schema 與權限檢查、搜尋（範圍含標籤）與分頁；搜尋／標籤篩選先以 SQL 子字串預篩候選列、只讀候選列窄欄位（id／標籤／預存索引文字）精確複核後分頁（無篩選時 SQL 直接分頁取 id，索引版本不符時改全表窄欄位讀取並回填），匯入既有名片判定只讀身分鍵與補齊所需欄位，皆不全表全欄位讀取，分頁後才取該頁完整列。
+- `backgroundText.ts` / `researchLifecycle.ts`：背景文字整理、引用對齊、查無不覆蓋既有紀錄、深入查詢 60 分鐘視窗與條件式寫回（防舊結果覆蓋）；同名佐證不以「資訊部」等通用部門名稱單獨成立；查詢進行中人工修改背景或身分欄位（姓名、公司、部門、職稱、英文欄位、統編、Email／網站網域）會作廢該次查詢，舊結果不寫回。
+- `cardPhoto.ts` / `thumbnail.ts` / `enhanceExisting.ts`：透視 warp、影像強化、192px 縮圖、warp 重建比對（月備份瘦身判定：400px 彩色全圖平均與 20×20 分區塊最差值都須通過門檻，小面積文字／標誌／顏色差異不被平均掉）。
+- `monthlyBackup.ts`：補跑判斷、zip 打包（`data.json` 與 `contacts.vcf` 壓縮、照片不重新編碼）、串流分卷規劃（`BackupVolumePlanner` 為唯一分卷規則，逐卷打包釋放記憶體）、瘦身計畫與快取（快取鍵含比對演算法版本，判定收緊時舊計畫自動失效重驗）、SHA-256、保留最近三期備份；新備份缺照片多於既有同月備份時不取代既有備份。
+- `importSanitize.ts` / `importIdentity.ts` / `cardSchema.ts` / `cardQuery.ts` / `pagination.ts`：匯入清理（含多標籤清理）與欄位上限、匯入重複判定身分鍵（整卡比對，同人不同名片照常匯入）、共用 schema 與權限檢查、搜尋（範圍含標籤）與分頁；搜尋／標籤篩選先以 SQL 子字串預篩候選列、只讀候選列窄欄位（id／標籤／預存索引文字）精確複核後分頁（無篩選時 SQL 直接分頁取 id，索引版本不符時改全表窄欄位讀取並回填），匯入既有名片判定只讀身分鍵與補齊所需欄位，皆不全表全欄位讀取，分頁後才取該頁完整列；重複匯入時，雙方已填身分欄位相容且候選唯一者補齊缺漏欄位（既有值優先、標籤與聯絡方式聯集），候選歧義時另建一張、不猜測合併；匯入批次有總量與時間預算，逾限回報可續傳。
 - `tags.ts` / `tagging.ts` / `suggestTags.ts`：預設例示標籤（常用、客戶、廠商、夥伴、同事、朋友、其他）與產業標籤定義、批次貼標、產業標籤建議邏輯。
 - `vcardCore.ts` / `zipWriter.ts` / `textBytes.ts` / `batchBudget.ts`：用戶端與伺服器共用的 vCard 組字與 zip 寫入核心、UTF-8 位元組估算、批次作業時間預算（逾時回報剩餘量可續跑）。
+- `webUrl.ts` / `cardLimits.ts`：用戶端連結、vCard 匯出與伺服器共用的網站／Email 安全規則（只接受 http／https 或無 scheme 的 host／host:port，危險 scheme 與含帳密網址不產生連結、不進 vCard／QR，原文字仍保留在名片上）；備註／背景／追蹤信等長欄位上限的單一來源，用戶端與伺服器一致，載入不截斷既有內容。
+- `privileged.ts`：平台 privileged 通道下讀取本空間名片照片 blob 與清理孤兒 blob；只接受名片照片 key 白名單，檔案實體路徑經 realpath 驗證必須位於本空間 `blobs/objects` 內，符號連結逃逸一律拒絕。
 - `updateCheck.ts`：內埋目前 commit 版號，與 repo 最新 commit 比對，判斷變更是否僅為 `.md` 文件；進入空間後背景檢查，程式新版才提醒。
 
 ---
 
 ## 5. 資料模型（SQLite + Drizzle）
 
-migrations 為 `drizzle/0001_baseline.sql`、`drizzle/0002_photo_pending_import.sql`（照片延後匯入的 `photo_pending` 欄位）、`drizzle/0003_monthly_backup_volumes.sql`（月備份分卷）、`drizzle/0004_stored_search_index.sql`（預存搜尋索引欄位，舊資料首次讀取時自動回填）與 `drizzle/0005_query_indexes.sql`（列表排序／背景研究狀態次要索引與月備份唯一索引對齊）。照片與備份檔案存 Blob，資料表只存 blob key。
+migrations 為 `drizzle/0001_baseline.sql`、`drizzle/0002_photo_pending_import.sql`（照片延後匯入的 `photo_pending` 欄位）、`drizzle/0003_monthly_backup_volumes.sql`（月備份分卷）、`drizzle/0004_stored_search_index.sql`（預存搜尋索引欄位，舊資料首次讀取時自動回填）`drizzle/0005_query_indexes.sql`（列表排序／背景研究狀態次要索引與月備份唯一索引對齊）與 `drizzle/0006_query_indexes_category_search_version.sql`（標籤與搜尋索引版本查詢索引）。照片與備份檔案存 Blob，資料表只存 blob key。
 
 | 資料表 | 內容 |
 | --- | --- |
@@ -136,10 +138,10 @@ migrations 為 `drizzle/0001_baseline.sql`、`drizzle/0002_photo_pending_import.
 ## 6. 主要流程
 
 - **掃描／連拍**：拍照或上傳 → 入列 → 背景依序自動裁切、方向校正、AI 辨識、正規化、存檔（未確認狀態）→ 回名片夾檢查。單張可先確認欄位再儲存；手動新增共用同一表單，加照片只補空白欄位、不覆蓋已填內容。
-- **背景查詢**：以姓名／公司／職稱（不送電話、Email、地址）做人物優先多重查詢，查無自動深入查詢；多張可並行，完成只通知、不跳頁；查無不覆蓋既有背景。
+- **背景查詢**：以中英文姓名、公司、部門、職稱與官方網域（由名片網站／Email 網域推導，不送電話、完整 Email、地址）做人物優先多重查詢，查無自動深入查詢；多張可並行，完成只通知、不跳頁；查無不覆蓋既有背景，查詢進行中人工修改身分欄位會作廢該次查詢。
 - **分享**：單張產生 vCard 3.0 QR Code 與 `.vcf`（標示 UTF-8），手機分享、電腦版下載，另可複製 vCard 文字；名片照片點開燈箱放大檢視後，可在燈箱工具列分享圖片（手機開系統分享面板、電腦版下載，檔名「姓名-名片.jpg」，副檔名依圖片格式）。
-- **匯出／匯入**：匯出 zip 含 `data.json`、`images/`（長邊 ≤1600px、JPEG 0.85）、`contacts.vcf`；匯出照片可選「含原圖」（預設，可還原原圖、重新裁切）或「僅裁切圖」（不含原圖、檔案較小、檔名加後綴，匯入後無法還原原圖），月備份不受此選項影響、仍保留完整照片。匯入採串流＋照片延後：zip 只讀索引與 `data.json`、JSON 備份逐張串流解析，第一階段先匯文字資料立即可查詢（待補照片者標記 `photo_pending`，清單／詳細資料顯示「照片補齊中」預留圖），第二階段逐批（約 8MB）讀取照片在背景補齊，不整檔載入記憶體；上限 zip 664MiB、解壓縮後 600MiB、5,000 張；匯出與月備份約 256MB 一卷分卷產出，每卷可獨立匯入；匯出分頁組裝以 id 去重並核對各頁總數，不符整批重抓、仍不符報錯，不產出可能漏／重的備份。重複名片整卡比對去除重複、逐欄補齊缺漏；中斷可重新匯入同一檔案續傳補齊。
-- **月備份**：排程每日 23:00（台北時間）觸發 `createMonthlyBackup`，action 自行判斷是否為月底，月底 23 時一律重建當月那期（即使當天稍早已手動備份）；若上月備份不存在或非月底建立，次月起補建上月那期（錯過次月 1 日仍在後續日子補上，補建成功後不重複，建立日期照實記錄、不回填月底，啟用首月不虛構上期），保留最近三期備份。打包時以 warp 比對判定顯示圖能否由原圖＋裁切範圍重建，可重建者不重複儲存（瘦身）；比對結果快取於名片上，單次在時間預算內驗證、未完成部分由背景任務續跑後重建。約 256MB 一卷分卷打包、逐卷釋放記憶體，保留最近三期全部卷；下載分段進行並驗證 SHA-256。
+- **匯出／匯入**：匯出 zip 含 `data.json`、`images/`（長邊 ≤1600px、JPEG 0.85）、`contacts.vcf`；匯出照片可選「含原圖」（預設，可還原原圖、重新裁切）或「僅裁切圖」（不含原圖、檔案較小、檔名加後綴，匯入後無法還原原圖），月備份不受此選項影響、仍保留完整照片。匯入採串流＋照片延後：zip 只讀索引與 `data.json`、JSON 備份逐張串流解析，第一階段先匯文字資料立即可查詢（待補照片者標記 `photo_pending`，清單／詳細資料顯示「照片補齊中」預留圖），第二階段逐批（約 8MB）讀取照片在背景補齊，不整檔載入記憶體；上限 zip 664MiB、解壓縮後 600MiB、5,000 張；匯出與月備份約 256MB 一卷分卷產出，每卷可獨立匯入；匯出分頁組裝以 id 去重並核對各頁總數，不符整批重抓、仍不符報錯，不產出可能漏／重的備份。重複名片整卡比對去除重複、身分相容且候選唯一時逐欄補齊缺漏（歧義不合併）；中斷可重新匯入同一檔案續傳補齊。分卷匯出逐卷交付，取消分享不推進卷號，桌機逐卷下載確認。
+- **月備份**：排程每日 23:00（台北時間）觸發 `createMonthlyBackup`，action 自行判斷是否為月底，月底 23 時一律重建當月那期（即使當天稍早已手動備份）；若上月備份不存在或非月底建立，次月起補建上月那期（錯過次月 1 日仍在後續日子補上，補建成功後不重複，建立日期照實記錄、不回填月底，啟用首月不虛構上期），保留最近三期備份。打包時以 warp 比對判定顯示圖能否由原圖＋裁切範圍重建（彩色全圖平均與分區塊最差值雙門檻），可重建者不重複儲存（瘦身，原圖永遠保留）；比對結果快取於名片上（快取鍵含演算法版本），單次在時間預算內驗證、未完成部分由背景任務續跑後重建。新備份缺照片多於既有同月備份時，保留既有備份並回報失敗，不以不完整副本取代。約 256MB 一卷分卷打包、逐卷釋放記憶體，保留最近三期全部卷；下載分段進行並驗證 SHA-256。
 
 ---
 
@@ -147,7 +149,8 @@ migrations 為 `drizzle/0001_baseline.sql`、`drizzle/0002_photo_pending_import.
 
 - 單人自用空間：名片、照片、備份與署名只存於擁有者自己的 Space，本 repo 不含任何名片資料、照片或備份。
 - `assertOwner` 拒絕已驗證的非擁有者檢視者；無 viewer 身分的呼叫（擁有者 agent、月備份排程、背景查詢寫回）為刻意保留的內部通道，強制要求已驗證 viewer 會使這些功能失效。此為單人自用前提下的既定取捨，若要開放多人使用，須先改為強制身分驗證。
-- 背景查詢只送姓名／公司／職稱；追蹤信署名不寫入名片與備份。
+- 背景查詢只送中英文姓名、公司、部門、職稱與官方網域（不送電話、完整 Email、地址）；「建議產業標籤」送公司／部門／職稱（中英文）、備註與背景給 Muse 內建 AI 判斷；追蹤信署名不寫入名片與備份。
+- `privileged.ts` 本機檔案存取限名片照片 key 白名單，realpath 驗證路徑不超出本空間 blob 目錄。
 - 匯入資料經清理與欄位上限檢查；備份 zip 的 local／central 檔名不一致視為損壞、不讀入，巢狀 zip 的 stored 條目分塊驗證大小與 CRC-32、損壞即報錯不誤讀；外部連結僅接受安全的 `https` 網址，vCard／QR 匯出的 URL 只接受 http／https（無 scheme 補 `https://`），其他 scheme 或含空白、控制字元時整行略過（名片與備份資料仍完整保留）。
 - 照片存檔、匯入與備份打包時剝除 EXIF/GPS（保留方向標籤）。
 - 版本更新只比對 commit 版號，不送出任何名片資料；空間不直接更新，使用者複製指令到對話窗才進行。
@@ -157,7 +160,7 @@ migrations 為 `drizzle/0001_baseline.sql`、`drizzle/0002_photo_pending_import.
 ## 8. 建置與重建
 
 - 技術：TypeScript、React 19、Tailwind CSS、Drizzle ORM（SQLite）、Bun、Muse Space SDK（`@hatch/space-sdk`，平台本機套件）。
-- 建置：`bun run build`（server 以 `bun build` 打包 actions，client 以 `client/build.mjs` 打包）；型別檢查 `bun run typecheck`，單元測試 `bun run test`。
+- 建置：`bun run build`（server 以 `bun build` 打包 actions，client 以 `client/build.mjs` 打包）；型別檢查 `bun run typecheck`（含 `tests/`），單元測試 `bun run test`。
 - 在 Muse 重建：依 README「給 Muse 的重建指令」，將 `client/`、`drizzle/`、`server/` 與根目錄設定檔放入新 fullstack 空間，套用全部 migrations 從空資料庫開始，另建每日 23:00 月備份排程。`@hatch/space-sdk` 為 Muse 平台本機路徑，本機 `bun install` 預期無法完整執行。
 
 ---

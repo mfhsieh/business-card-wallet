@@ -324,8 +324,12 @@ export function deriveCardFields(
   f.faxes = f.faxes
     .filter((p) => p.value.trim())
     .map((p) => ({ ...p, value: toStoredPhoneNumber(p.value) }));
-  f.emails = f.emails.filter((p) => p.value.trim());
-  f.urls = f.urls.filter((p) => p.value.trim());
+  f.emails = f.emails
+    .filter((p) => p.value.trim())
+    .map((p) => ({ ...p, value: p.value.trim() }));
+  f.urls = f.urls
+    .filter((p) => p.value.trim())
+    .map((p) => ({ ...p, value: p.value.trim() }));
   // A labelled 客服專線 line left in the notes belongs in phones
   // as type "service" on every path (save/import included), same
   // as recognition.

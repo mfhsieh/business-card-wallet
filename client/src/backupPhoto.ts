@@ -11,11 +11,15 @@ import { type ImportCardPayload, type NormalizedImport } from "./importParse";
 // verification (manual crop/rotate, orientation-corrected display)
 // keep both photos, so an imported backup always shows exactly what
 // export saw. Verified 2026-12-25 against the 66 saved cards:
-// 64 of 65 with an original re-derived and matched (mean abs diff
-// ~0.1/255 at 200px wide), 1 fell back to storing both photos.
+// 64 of 65 with an original re-derived and matched (near-zero colour diff), 1 fell back to storing both photos.
 
-export function grayThumb(canvas: HTMLCanvasElement): { gray: Uint8Array; h: number } | null {
-  const w = 200;
+const FRAMING_THUMB_WIDTH = 400;
+const FRAMING_BLOCK_SIZE = 20;
+
+function colorThumb(
+  canvas: HTMLCanvasElement,
+): { rgb: Uint8Array; h: number } | null {
+  const w = FRAMING_THUMB_WIDTH;
   const h = Math.max(1, Math.round((canvas.height * w) / canvas.width));
   const probe = document.createElement("canvas");
   probe.width = w;
@@ -24,31 +28,59 @@ export function grayThumb(canvas: HTMLCanvasElement): { gray: Uint8Array; h: num
   if (!ctx) return null;
   ctx.drawImage(canvas, 0, 0, w, h);
   const { data } = ctx.getImageData(0, 0, w, h);
-  const gray = new Uint8Array(w * h);
-  for (let i = 0; i < gray.length; i++) {
-    gray[i] = Math.round(
-      0.299 * (data[i * 4] ?? 0) +
-        0.587 * (data[i * 4 + 1] ?? 0) +
-        0.114 * (data[i * 4 + 2] ?? 0),
-    );
+  const rgb = new Uint8Array(w * h * 3);
+  for (let i = 0; i < w * h; i++) {
+    rgb[i * 3] = data[i * 4] ?? 0;
+    rgb[i * 3 + 1] = data[i * 4 + 1] ?? 0;
+    rgb[i * 3 + 2] = data[i * 4 + 2] ?? 0;
   }
-  return { gray, h };
+  return { rgb, h };
 }
 
-// Same framing? Aspect must agree and the 200px-wide grayscale mean
-// absolute difference must be tiny (a true rebuild differs only by
-// JPEG generations; a different crop/rotation differs far more).
-export function sameFraming(a: HTMLCanvasElement, b: HTMLCanvasElement): boolean {
-  if (Math.abs(a.width / a.height - b.width / b.height) > 0.03) return false;
-  const ta = grayThumb(a);
-  const tb = grayThumb(b);
-  if (!ta || !tb || Math.abs(ta.h - tb.h) > 2) return false;
+/** Colour framing metrics shared in spirit with the server:
+ * whole-image mean plus worst local block, so a small patch
+ * cannot be averaged away before dropping the display photo. */
+export function framingMetrics(
+  a: HTMLCanvasElement,
+  b: HTMLCanvasElement,
+): { mean: number; blockMax: number } | null {
+  if (Math.abs(a.width / a.height - b.width / b.height) > 0.03) return null;
+  const ta = colorThumb(a);
+  const tb = colorThumb(b);
+  if (!ta || !tb || Math.abs(ta.h - tb.h) > 4) return null;
   const rows = Math.min(ta.h, tb.h);
+  const blockCols = Math.ceil(FRAMING_THUMB_WIDTH / FRAMING_BLOCK_SIZE);
+  const blockRows = Math.ceil(rows / FRAMING_BLOCK_SIZE);
+  const blockSums = new Float64Array(blockCols * blockRows);
+  const blockCounts = new Uint32Array(blockCols * blockRows);
   let sum = 0;
-  for (let i = 0; i < rows * 200; i++) {
-    sum += Math.abs((ta.gray[i] ?? 0) - (tb.gray[i] ?? 0));
+  for (let y = 0; y < rows; y++) {
+    for (let x = 0; x < FRAMING_THUMB_WIDTH; x++) {
+      const idx = (y * FRAMING_THUMB_WIDTH + x) * 3;
+      const diff =
+        (Math.abs((ta.rgb[idx] ?? 0) - (tb.rgb[idx] ?? 0)) +
+          Math.abs((ta.rgb[idx + 1] ?? 0) - (tb.rgb[idx + 1] ?? 0)) +
+          Math.abs((ta.rgb[idx + 2] ?? 0) - (tb.rgb[idx + 2] ?? 0))) /
+        3;
+      sum += diff;
+      const block =
+        Math.floor(y / FRAMING_BLOCK_SIZE) * blockCols +
+        Math.floor(x / FRAMING_BLOCK_SIZE);
+      blockSums[block] = (blockSums[block] ?? 0) + diff;
+      blockCounts[block] = (blockCounts[block] ?? 0) + 1;
+    }
   }
-  return sum / (rows * 200) <= 8;
+  let blockMax = 0;
+  for (let i = 0; i < blockSums.length; i++) {
+    const count = blockCounts[i] ?? 0;
+    if (count > 0) blockMax = Math.max(blockMax, (blockSums[i] ?? 0) / count);
+  }
+  return { mean: sum / (rows * FRAMING_THUMB_WIDTH), blockMax };
+}
+
+export function sameFraming(a: HTMLCanvasElement, b: HTMLCanvasElement): boolean {
+  const metrics = framingMetrics(a, b);
+  return metrics !== null && metrics.mean <= 5 && metrics.blockMax <= 15;
 }
 
 export function downscaleCanvas(source: HTMLCanvasElement, maxSide: number): HTMLCanvasElement {

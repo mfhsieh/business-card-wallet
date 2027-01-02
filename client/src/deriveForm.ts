@@ -20,6 +20,12 @@ import {
 } from "../../server/src/normalize";
 import { type FormFields, type PhoneEntry, type View } from "./cardTypes";
 import { deriveEnglishNameParts } from "./nameUtils";
+import {
+  BACKGROUND_LIMIT,
+  EMAIL_BODY_LIMIT,
+  EMAIL_SUBJECT_LIMIT,
+  NOTES_LIMIT,
+} from "../../server/src/cardLimits";
 
 
 // 手動新增／確認名片資訊／編輯名片是同一張表單（CardForm.tsx），
@@ -477,10 +483,13 @@ export function deriveStructured(
   // Prose fields truncate to the server storage limits on every
   // path (mirrors deriveCardFields), so an overlong imported or
   // inference-written value cannot fail the next save.
-  next.notes = next.notes.slice(0, 2000);
-  next.background = separateBackgroundSections(next.background).slice(0, 8000);
-  next.emailSubject = next.emailSubject.slice(0, 300);
-  next.emailBody = next.emailBody.slice(0, 8000);
+  next.notes = next.notes.slice(0, NOTES_LIMIT);
+  next.background = separateBackgroundSections(next.background).slice(
+    0,
+    BACKGROUND_LIMIT,
+  );
+  next.emailSubject = next.emailSubject.slice(0, EMAIL_SUBJECT_LIMIT);
+  next.emailBody = next.emailBody.slice(0, EMAIL_BODY_LIMIT);
   return next;
 }
 

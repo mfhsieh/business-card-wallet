@@ -213,6 +213,8 @@ export const cards = sqliteTable("cards", {
   uniqueIndex("cards_save_request_id_unique").on(table.saveRequestId),
   index("cards_created_at_id_idx").on(table.createdAt, table.id),
   index("cards_bg_research_status_idx").on(table.backgroundResearchStatus),
+  index("cards_category_idx").on(table.category),
+  index("cards_search_index_version_idx").on(table.searchIndexVersion),
 ]);
 
 // Monthly backups (user 2026-12-26「把名片資料用匯出功能，每月月底

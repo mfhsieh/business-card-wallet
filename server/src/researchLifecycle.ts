@@ -73,3 +73,87 @@ export function isSupersededWrite(
   if (!Number.isFinite(attempt)) return true;
   return rowStartedAt.getTime() > attempt;
 }
+
+export type ResearchIdentityFields = {
+  background: string;
+  name: string;
+  surname: string;
+  givenName: string;
+  middleName: string;
+  namePrefix: string;
+  nameSuffix: string;
+  nameEn: string;
+  surnameEn: string;
+  givenNameEn: string;
+  company: string;
+  department: string;
+  title: string;
+  companyEn: string;
+  departmentEn: string;
+  titleEn: string;
+  taxId: string;
+  emails: readonly { value: string }[];
+  urls: readonly { value: string }[];
+};
+
+const RESEARCH_IDENTITY_KEYS = [
+  "background",
+  "name",
+  "surname",
+  "givenName",
+  "middleName",
+  "namePrefix",
+  "nameSuffix",
+  "nameEn",
+  "surnameEn",
+  "givenNameEn",
+  "company",
+  "department",
+  "title",
+  "companyEn",
+  "departmentEn",
+  "titleEn",
+  "taxId",
+] as const;
+
+function contactValueSet(
+  entries: readonly { value: string }[],
+): string {
+  return [
+    ...new Set(
+      entries.map((entry) => entry.value.trim().toLowerCase()).filter(Boolean),
+    ),
+  ]
+    .sort()
+    .join("\n");
+}
+
+/** Whether a manual/import field change invalidates an
+ * in-flight background query: the background text itself or
+ * any identity/domain input the query was based on changed.
+ * Notes/tags/photos/email drafts do not cancel research. */
+export function researchSupersededByFieldChange(
+  before: ResearchIdentityFields,
+  after: ResearchIdentityFields,
+): boolean {
+  if (
+    RESEARCH_IDENTITY_KEYS.some(
+      (key) => before[key].trim() !== after[key].trim(),
+    )
+  ) {
+    return true;
+  }
+  return (
+    contactValueSet(before.emails) !== contactValueSet(after.emails) ||
+    contactValueSet(before.urls) !== contactValueSet(after.urls)
+  );
+}
+
+export function supersedingResearchMarker(
+  previousStartedAt: Date | null,
+  now: Date,
+): Date {
+  return new Date(
+    Math.max(now.getTime(), (previousStartedAt?.getTime() ?? 0) + 1),
+  );
+}

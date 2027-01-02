@@ -386,7 +386,7 @@ export async function loadFilteredPage(
   }): boolean => {
     // 依任一標籤篩選：名片的標籤清單包含所選標籤即命中。
     if (
-      args.category &&
+      tag &&
       !parseTags(normalizeTaiChar(r.category)).includes(tag)
     ) {
       return false;
@@ -402,7 +402,7 @@ export async function loadFilteredPage(
     return { pageIds: page, categories, total, filteredTotal, hasMore, nextOffset };
   };
 
-  if (parts.length === 0 && !args.category) {
+  if (parts.length === 0 && !tag) {
     const rows = await db
       .select({ id: schema.cards.id })
       .from(schema.cards)
@@ -444,11 +444,7 @@ export async function loadFilteredPage(
   }
 
   const conditions = [];
-  if (args.category) {
-    // 空白標籤：精確複核 includes("") 恆假，預篩以
-    // instr(..., '') 恆真會把全表拉進來；直接回空頁
-    // （與舊行為一致）。
-    if (!tag) return pageOf([]);
+  if (tag) {
     conditions.push(
       sql`instr(replace(${schema.cards.category}, '臺', '台'), ${tag}) > 0`,
     );
@@ -530,6 +526,8 @@ export const importExistingColumns = {
   originalImageBlobKey: schema.cards.originalImageBlobKey,
   thumbBlobKey: schema.cards.thumbBlobKey,
   photoPending: schema.cards.photoPending,
+  backgroundResearchStatus: schema.cards.backgroundResearchStatus,
+  backgroundResearchStartedAt: schema.cards.backgroundResearchStartedAt,
 };
 
 // 分頁參數：不帶 limit/offset 時回第一頁（預設 100 張，上限
@@ -647,7 +645,7 @@ export async function loadSummaryPage(
   hasMore: boolean;
   nextOffset: number;
 } | null> {
-  if (args.query.trim() || args.category) return null;
+  if (args.query.trim() || args.category.trim()) return null;
   const db = ctx.db<typeof schema>();
   const [page, { categories, total }] = await Promise.all([
     db

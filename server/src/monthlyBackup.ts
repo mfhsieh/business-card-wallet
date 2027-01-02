@@ -16,8 +16,8 @@
 //   jpeg-js 解碼＋cardPhoto 共用像素數學）——原圖＋裁切範圍
 //   （含強化旗標）能重建顯示圖時只存原圖，匯入時重建；比對
 //   不過（手動旋轉／去歪／PNG／EXIF／無裁切範圍且構圖不同）
-//   仍雙照片都存，還原與備份當下完全一致。門檻比用戶端匯出
-//   更嚴（mean abs diff ≤5，用戶端 8）：月備份是安全副本，
+//   仍雙照片都存，還原與備份當下完全一致。彩色全圖平均
+//   與最差局部區塊都須通過嚴格門檻；月備份是安全副本，
 //   寧可多存一張顯示圖，也不冒還原構圖微差的風險。
 // - 比對逾時改進（2026-12-28 使用者「請改進」：數百張 force
 //   超過 120 秒呼叫上限）：每張比對是兩次全尺寸 JPEG 解碼＋
@@ -41,7 +41,7 @@
 
 import {
   enhanceCardRgba,
-  framingDiffRgba,
+  framingMetricsRgba,
   isFullFrameQuad,
   quadSideLengths,
   warpQuadRgba,
@@ -361,15 +361,43 @@ export function assertMonthlyBackupCardCount(cardCount: number): void {
   }
 }
 
+/** Whether a newly packed period may replace the stored one.
+ * A transient blob failure must not replace a more complete
+ * backup with a less complete one (2027-01-02 review H2).
+ * With no existing period, even an incomplete first backup is
+ * kept; with one, the new copy must miss no more photos. */
+export function shouldReplaceMonthlyBackup(
+  existingPhotosMissing: readonly number[],
+  newPhotosMissing: number,
+): boolean {
+  if (existingPhotosMissing.length === 0) return true;
+  const existingMissing = existingPhotosMissing.reduce(
+    (sum, count) => sum + Math.max(0, count),
+    0,
+  );
+  return newPhotosMissing <= existingMissing;
+}
+
 // ---- Monthly-backup slimming: drop a derivable display photo ----
 
-// Stricter than the client export's sameFraming threshold (8):
-// the monthly backup is the safety copy, so a display photo is
-// dropped only when the rebuild is near-identical (a true
-// rebuild measured ~0.1–1/255 on this collection; a shifted
-// manual crop or a tone-only change reads higher). Anything
-// in between keeps both photos.
+// The monthly backup is the safety copy, so a display photo is
+// dropped only when the rebuild is near-identical in colour
+// overall AND in every local block (2027-01-02 review H1: a
+// whole-image grayscale mean can hide a small logo/number or
+// colour-only difference). Anything else keeps both photos.
 export const MONTHLY_SLIM_FRAMING_THRESHOLD = 5;
+export const MONTHLY_SLIM_BLOCK_THRESHOLD = 12;
+export const SLIM_PLAN_ALGORITHM_VERSION = 2;
+
+function slimMetricsPass(
+  metrics: ReturnType<typeof framingMetricsRgba>,
+): boolean {
+  return (
+    metrics !== null &&
+    metrics.mean <= MONTHLY_SLIM_FRAMING_THRESHOLD &&
+    metrics.blockMax <= MONTHLY_SLIM_BLOCK_THRESHOLD
+  );
+}
 
 // Per-run verification budget (2026-12-28 timeout fix): one
 // uncached verification costs ~0.3s of CPU (two full JPEG
@@ -478,8 +506,8 @@ export function planSlimMonthlyPhotos(args: {
     cropQuad && !isFullFrameQuad(cropQuad)
       ? quadAspect(cropQuad, originalType.width, originalType.height)
       : null;
-  // framingDiffRgba's aspect tolerance; outside it the diff is
-  // null (different framing by shape alone).
+  // framingMetricsRgba's aspect tolerance; outside it the
+  // metrics are null (different framing by shape alone).
   const aspectClose = (aspect: number | null): boolean =>
     aspect !== null && Math.abs(aspect - displayAspect) <= 0.03;
   if (!aspectClose(warpAspect) && !aspectClose(originalAspect)) {
@@ -519,20 +547,21 @@ export function planSlimMonthlyPhotos(args: {
     // genuinely different crop/tone) skips the retry it cannot
     // pass.
     const warpedSmall = rebuild(quad, 800);
-    const diffSmall = warpedSmall
-      ? framingDiffRgba(warpedSmall, display)
+    const metricsSmall = warpedSmall
+      ? framingMetricsRgba(warpedSmall, display)
       : null;
-    if (diffSmall !== null && diffSmall <= MONTHLY_SLIM_FRAMING_THRESHOLD) {
-      return true;
-    }
-    if (diffSmall === null || diffSmall > MONTHLY_SLIM_FRAMING_THRESHOLD * 3) {
+    if (slimMetricsPass(metricsSmall)) return true;
+    if (
+      metricsSmall === null ||
+      (metricsSmall.mean > MONTHLY_SLIM_FRAMING_THRESHOLD * 3 &&
+        metricsSmall.blockMax > MONTHLY_SLIM_BLOCK_THRESHOLD * 3)
+    ) {
       return false;
     }
     const warpedFull = rebuild(quad, 1600);
     return (
       warpedFull !== null &&
-      (framingDiffRgba(warpedFull, display) ?? Infinity) <=
-        MONTHLY_SLIM_FRAMING_THRESHOLD
+      slimMetricsPass(framingMetricsRgba(warpedFull, display))
     );
   };
   if (cropQuad && aspectClose(warpAspect) && reproduces(cropQuad)) {
@@ -544,8 +573,7 @@ export function planSlimMonthlyPhotos(args: {
   // so it does not claim otherwise (client export parity).
   if (
     aspectClose(originalAspect) &&
-    (framingDiffRgba(original, display) ?? Infinity) <=
-      MONTHLY_SLIM_FRAMING_THRESHOLD
+    slimMetricsPass(framingMetricsRgba(original, display))
   ) {
     return {
       kind: "original-only",
@@ -562,7 +590,10 @@ export function planSlimMonthlyPhotos(args: {
  * for. Blob keys carry a timestamp+random stamp per write, so
  * any photo replacement changes the key; the cropQuad JSON and
  * enhancement flag are the other two inputs. A stored plan is
- * honoured only when its key equals the current inputs' key. */
+ * honoured only when its key equals the current inputs' key.
+ * The algorithm version is part of the key: tightening the
+ * verification automatically invalidates plans approved by an
+ * older, weaker comparison instead of trusting them forever. */
 export function slimPlanCacheKey(args: {
   originalBlobKey: string;
   displayBlobKey: string;
@@ -570,6 +601,7 @@ export function slimPlanCacheKey(args: {
   photoEnhanced: boolean;
 }): string {
   return [
+    `slim-v${SLIM_PLAN_ALGORITHM_VERSION}`,
     args.originalBlobKey,
     args.displayBlobKey,
     args.cropQuadJson ?? "",

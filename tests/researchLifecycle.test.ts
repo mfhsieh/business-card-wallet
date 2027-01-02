@@ -9,6 +9,9 @@ import { describe, expect, test } from "bun:test";
 import {
   isStaleResearch,
   isSupersededWrite,
+  researchSupersededByFieldChange,
+  supersedingResearchMarker,
+  type ResearchIdentityFields,
   PENDING_WINDOW_MS,
   researchWindowMs,
   SEARCHING_WINDOW_MS,
@@ -77,5 +80,57 @@ describe("superseded write-back", () => {
     expect(isSupersededWrite(ago(60_000), undefined)).toBe(false);
     expect(isSupersededWrite(null, attempt)).toBe(false);
     expect(isSupersededWrite(ago(60_000), "not-a-date")).toBe(true);
+  });
+});
+
+describe("manual edit supersedes in-flight research (M3)", () => {
+  const base: ResearchIdentityFields = {
+    background: "舊背景",
+    name: "王小明",
+    surname: "王",
+    givenName: "小明",
+    middleName: "",
+    namePrefix: "",
+    nameSuffix: "",
+    nameEn: "",
+    surnameEn: "",
+    givenNameEn: "",
+    company: "範例公司",
+    department: "資訊部",
+    title: "經理",
+    companyEn: "",
+    departmentEn: "",
+    titleEn: "",
+    taxId: "",
+    emails: [{ value: "ming@example.com" }],
+    urls: [{ value: "https://example.com" }],
+  };
+  test("identity/background/domain changes supersede", () => {
+    expect(researchSupersededByFieldChange(base, { ...base })).toBe(false);
+    expect(
+      researchSupersededByFieldChange(base, { ...base, title: "副理" }),
+    ).toBe(true);
+    expect(
+      researchSupersededByFieldChange(base, {
+        ...base,
+        background: "人工修正背景",
+      }),
+    ).toBe(true);
+    expect(
+      researchSupersededByFieldChange(base, {
+        ...base,
+        emails: [{ value: "ming@other.example.com" }],
+      }),
+    ).toBe(true);
+    expect(
+      researchSupersededByFieldChange(base, { ...base, urls: [] }),
+    ).toBe(true);
+  });
+  test("marker is strictly newer than the superseded attempt", () => {
+    const previous = new Date(NOW);
+    expect(
+      supersedingResearchMarker(previous, new Date(NOW - 1000)).getTime(),
+    ).toBe(NOW + 1);
+    expect(supersedingResearchMarker(null, new Date(NOW)).getTime()).toBe(NOW);
   });
 });

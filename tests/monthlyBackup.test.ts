@@ -22,6 +22,7 @@ import {
   previousMonthParts,
   selectBackupVolumesToDelete,
   selectOrphanBackupBlobKeys,
+  shouldReplaceMonthlyBackup,
   taipeiDateParts,
   type BackupCardFields,
 } from "../server/src/monthlyBackup";
@@ -799,5 +800,31 @@ describe("backup volumes (940-card cap strategy)", () => {
       { id: 6, monthKey: "2026-12", createdAt: new Date("2026-12-31T15:00:00Z") },
     ];
     expect(selectBackupVolumesToDelete(rows).map((r) => r.id)).toEqual([1]);
+  });
+});
+
+describe("shouldReplaceMonthlyBackup (H2)", () => {
+  test("first backup for a period is always stored", () => {
+    expect(shouldReplaceMonthlyBackup([], 0)).toBe(true);
+    expect(shouldReplaceMonthlyBackup([], 5)).toBe(true);
+  });
+  test("a worse copy never replaces a better stored backup", () => {
+    expect(shouldReplaceMonthlyBackup([0], 1)).toBe(false);
+    expect(shouldReplaceMonthlyBackup([1, 1], 3)).toBe(false);
+  });
+  test("equal or better copies replace (month-end rebuild)", () => {
+    expect(shouldReplaceMonthlyBackup([0], 0)).toBe(true);
+    expect(shouldReplaceMonthlyBackup([1, 2], 3)).toBe(true);
+    expect(shouldReplaceMonthlyBackup([1, 2], 1)).toBe(true);
+  });
+  test("slim plan cache key carries the algorithm version", () => {
+    expect(
+      slimPlanCacheKey({
+        originalBlobKey: "cards/1-original.jpg",
+        displayBlobKey: "cards/1.jpg",
+        cropQuadJson: null,
+        photoEnhanced: false,
+      }),
+    ).toContain("slim-v2");
   });
 });

@@ -17,9 +17,12 @@ export type PhotoType = {
 };
 
 // 名片照片儲存時已壓至長邊 ≤1600px；原圖可能是手機原尺寸。
-// 上限取寬鬆值：單邊 12000、總像素 60MP，正常照片遠低於此。
-const MAX_EDGE = 12_000;
-const MAX_PIXELS = 60_000_000;
+// 上限與伺服器 JPEG 解碼能力一致（25MP）：存得進去的照片
+// 之後縮圖／瘦身驗證也解得開，不留無法處理的存檔。
+export const MAX_PHOTO_EDGE = 8_000;
+export const MAX_PHOTO_PIXELS = 25_000_000;
+const MAX_EDGE = MAX_PHOTO_EDGE;
+const MAX_PIXELS = MAX_PHOTO_PIXELS;
 
 function dimensionsOk(width: number, height: number): boolean {
   return (

@@ -3,7 +3,12 @@
 // 不同名片不同鍵（照常匯入）、備註／標籤等註記不進鍵。
 import { describe, expect, test } from "bun:test";
 import { cardFields, type CardFields } from "../server/src/cardSchema";
-import { cardIdentityKey } from "../server/src/importIdentity";
+import {
+  cardIdentityKey,
+  findUniqueCompatibleCard,
+  isCompatibleCardIdentity,
+  mergeMissingCardFields,
+} from "../server/src/importIdentity";
 
 const base = (): CardFields =>
   cardFields.parse({
@@ -65,5 +70,63 @@ describe("cardIdentityKey", () => {
     const c = base();
     c.titleEn = "Manager";
     expect(cardIdentityKey(c)).not.toBe(cardIdentityKey(a));
+  });
+});
+
+describe("compatible import identity (M2 missing-field fill)", () => {
+  test("same card with missing fields is compatible and fills them", () => {
+    const existing = base();
+    existing.companyEn = "";
+    existing.titleEn = "";
+    existing.streetAddress = "";
+    existing.notes = "";
+    const incoming = base();
+    incoming.companyEn = "Example Co.";
+    incoming.titleEn = "Manager";
+    incoming.notes = "新備註";
+    incoming.category = "客戶";
+    incoming.emails = [
+      { type: "work", value: "ming@example.com" },
+      { type: "home", value: "ming@home.example.com" },
+    ];
+    expect(isCompatibleCardIdentity(existing, incoming)).toBe(true);
+    const { merged, filled } = mergeMissingCardFields(existing, incoming);
+    expect(filled).toBe(true);
+    expect(merged.companyEn).toBe("Example Co.");
+    expect(merged.titleEn).toBe("Manager");
+    expect(merged.streetAddress).toBe("中山路1號");
+    expect(merged.notes).toBe("新備註");
+    expect(merged.emails).toHaveLength(2);
+    expect(merged.category).toContain("常用");
+    expect(merged.category).toContain("客戶");
+    // Existing non-empty values win.
+    expect(merged.company).toBe(existing.company);
+  });
+
+  test("same person, different card is not compatible", () => {
+    const existing = base();
+    const otherCompany = base();
+    otherCompany.company = "另一家公司";
+    expect(isCompatibleCardIdentity(existing, otherCompany)).toBe(false);
+    const otherTitle = base();
+    otherTitle.title = "顧問";
+    expect(isCompatibleCardIdentity(existing, otherTitle)).toBe(false);
+    const otherContacts = base();
+    otherContacts.emails = [{ type: "work", value: "other@example.com" }];
+    otherContacts.phones = [
+      { type: "cell", value: "0987-654-321", ext: "" },
+    ];
+    expect(isCompatibleCardIdentity(existing, otherContacts)).toBe(false);
+  });
+
+  test("ambiguous candidates never merge (per-card rule)", () => {
+    const a = base();
+    const b = base();
+    b.notes = "另一張";
+    expect(
+      findUniqueCompatibleCard([{ fields: a }, { fields: b }], base()),
+    ).toBeNull();
+    expect(findUniqueCompatibleCard([{ fields: a }], base())?.fields).toBe(a);
+    expect(findUniqueCompatibleCard([], base())).toBeNull();
   });
 });

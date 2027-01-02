@@ -8,6 +8,7 @@
 // same card. Pure module: importable from client and server.
 import { toStoredPhoneNumber } from "./normalize";
 import { parseTags } from "./tags";
+import { normalizeEmailAddress, normalizeWebUrl } from "./webUrl";
 
 export type VCardFields = {
   name: string;
@@ -77,21 +78,6 @@ export function foldLine(line: string): string {
 function sanitizeVcardType(raw: string, fallback: string): string {
   const upper = raw.trim().toUpperCase();
   return /^[A-Z0-9-]+$/.test(upper) ? upper : fallback;
-}
-
-function sanitizeVcardUri(raw: string): string {
-  // RFC 2426 §3.6.8: URL is a URI value (not TEXT), so commas/semicolons
-  // must stay intact. A value containing whitespace or control
-  // characters anywhere (after trimming the ends) is not a valid
-  // URI — reject it (empty = caller skips the URL line) instead
-  // of stripping characters and exporting a mangled address
-  // (2027-01-02 code review 殘餘項：含空白的 URL 原樣匯出，
-  // 部分匯入端解析失敗或截斷；資料本身仍完整保留在名片與
-  // data.json 備份，只是不進 vCard/QR）。Percent-encoded
-  // forms (%20) contain no literal whitespace and pass.
-  const trimmed = raw.trim();
-  if (/[\s\u0000-\u001f\u007f]/.test(trimmed)) return "";
-  return trimmed;
 }
 
 export function buildVCardFromFields(
@@ -192,38 +178,20 @@ export function buildVCardFromFields(
     );
   }
   for (const email of f.emails) {
-    if (!email.value.trim()) continue;
+    const address = normalizeEmailAddress(email.value);
+    if (!address) continue;
     // EMAIL;TYPE=INTERNET,WORK (home: INTERNET,HOME) — RFC 2426
     // standard type plus the work/home extension, mirroring the
     // client buildVCard (2026-12-27 user request).
     lines.push(
-      `EMAIL;TYPE=INTERNET,${sanitizeVcardType(email.type, "WORK")}:${vcardEscape(email.value.trim())}`,
+      `EMAIL;TYPE=INTERNET,${sanitizeVcardType(email.type, "WORK")}:${vcardEscape(address)}`,
     );
   }
   for (const url of f.urls) {
-    const clean = sanitizeVcardUri(url.value);
-    if (!clean) continue;
-    // 只匯出 http/https（與 externalLinks.webHref 同規則，
-    // 2027-01-02 code review 殘餘項）：無 scheme 補
-    // https://、// 補 https:；ftp:/javascript: 等其他
-    // scheme 原先被前置成 https://ftp://… 的壞網址，
-    // 改為整行不進 vCard/QR（資料仍保留在名片與
-    // data.json 備份）。
-    let href: string;
-    if (/^https?:\/\//i.test(clean)) {
-      href = clean;
-    } else if (clean.startsWith("//")) {
-      href = `https:${clean}`;
-    } else if (
-      /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(clean) &&
-      // example.com:8080／localhost:8080 是無 scheme 的
-      // host:port，不是 scheme，照常補 https://。
-      !/^[^/:?#]+:\d+(?:[/?#]|$)/.test(clean)
-    ) {
-      continue;
-    } else {
-      href = `https://${clean}`;
-    }
+    // Shared with client links: http/https or bare host:port
+    // only; dangerous schemes/credentials never enter vCard/QR.
+    const href = normalizeWebUrl(url.value);
+    if (!href) continue;
     lines.push(
       `URL;TYPE=${sanitizeVcardType(url.type, "WORK")}:${href}`,
     );

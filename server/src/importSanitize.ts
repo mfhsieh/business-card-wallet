@@ -276,3 +276,39 @@ export function importCardLabel(raw: unknown, fields?: CardFields): string {
   return "";
 }
 
+
+export const IMPORT_BATCH_MAX_PAYLOAD_CHARS = 24_000_000;
+export const IMPORT_BATCH_TIME_BUDGET_MS = 90_000;
+
+/** Approximate serialized payload size without stringifying a
+ * potentially huge batch again. Traversal stops once the cap is
+ * exceeded, so a pathological nested record cannot make the
+ * estimator itself unbounded. */
+export function estimateImportPayloadChars(
+  value: unknown,
+  cap = IMPORT_BATCH_MAX_PAYLOAD_CHARS,
+): number {
+  let total = 0;
+  const stack: unknown[] = [value];
+  let visited = 0;
+  while (stack.length > 0) {
+    if (++visited > 2_000_000) return cap + 1;
+    const current = stack.pop();
+    if (typeof current === "string") {
+      total += current.length + 2;
+    } else if (Array.isArray(current)) {
+      total += 2;
+      for (const entry of current) stack.push(entry);
+    } else if (current && typeof current === "object") {
+      total += 2;
+      for (const [key, entry] of Object.entries(current)) {
+        total += key.length + 3;
+        stack.push(entry);
+      }
+    } else {
+      total += 8;
+    }
+    if (total > cap) return total;
+  }
+  return total;
+}

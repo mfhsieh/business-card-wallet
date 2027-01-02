@@ -91,6 +91,87 @@ export interface UpdateCheckResult {
   checkedAt: string;
 }
 
+/**
+ * Validate an update-check result read back from client storage.
+ * The cache is untrusted (older app versions, manual edits,
+ * partial writes): anything not exactly this shape is ignored
+ * and rechecked instead of reaching the settings render.
+ */
+export function parseUpdateCheckResult(
+  value: unknown,
+): UpdateCheckResult | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return null;
+  }
+  const record = value as Record<string, unknown>;
+  const statuses: UpdateCheckStatus[] = [
+    "up-to-date",
+    "update-available",
+    "unknown",
+    "error",
+  ];
+  if (!statuses.includes(record.status as UpdateCheckStatus)) return null;
+  if (
+    typeof record.currentCommit !== "string" ||
+    (record.currentCommit !== "" && !isFullCommitSha(record.currentCommit))
+  ) {
+    return null;
+  }
+  if (
+    record.latestCommit !== null &&
+    !isFullCommitSha(record.latestCommit)
+  ) {
+    return null;
+  }
+  const counts = [
+    record.aheadBy,
+    record.changedFileCount,
+    record.codeFileCount,
+  ];
+  if (
+    counts.some(
+      (count) =>
+        typeof count !== "number" ||
+        !Number.isInteger(count) ||
+        count < 0 ||
+        count > 1_000_000,
+    )
+  ) {
+    return null;
+  }
+  if (typeof record.docOnly !== "boolean") return null;
+  if (
+    typeof record.latestMessage !== "string" ||
+    record.latestMessage.length > 500 ||
+    typeof record.message !== "string" ||
+    record.message.length > 1_000 ||
+    typeof record.checkedAt !== "string" ||
+    !Number.isFinite(Date.parse(record.checkedAt))
+  ) {
+    return null;
+  }
+  if (
+    (record.codeFileCount as number) > (record.changedFileCount as number) ||
+    (record.docOnly && (record.codeFileCount as number) !== 0) ||
+    (record.status === "update-available" &&
+      (record.codeFileCount as number) === 0)
+  ) {
+    return null;
+  }
+  return {
+    status: record.status as UpdateCheckStatus,
+    currentCommit: record.currentCommit,
+    latestCommit: record.latestCommit as string | null,
+    aheadBy: record.aheadBy as number,
+    changedFileCount: record.changedFileCount as number,
+    codeFileCount: record.codeFileCount as number,
+    docOnly: record.docOnly,
+    latestMessage: record.latestMessage,
+    message: record.message,
+    checkedAt: record.checkedAt,
+  };
+}
+
 interface CompareFile {
   filename?: unknown;
   previous_filename?: unknown;

@@ -22,6 +22,10 @@
 // target="_blank" 反而可能被 webview 忽略。
 
 import { logNav } from "./navLog";
+import {
+  normalizeEmailAddress,
+  normalizeWebUrl,
+} from "../../server/src/webUrl";
 
 export interface MailtoOpenDeps {
   openWindow?: (url: string) => { opener: unknown } | null;
@@ -225,8 +229,6 @@ export function logNativeProtocolClick(
 // helper 驗證不過一律回 ""，呼叫端顯示停用狀態、不產生
 // 連結。tel:/sms: 的號碼清理在 deriveForm.ts telHref。
 
-const CONTROL_OR_SPACE = /[\s\u0000-\u001f\u007f]/;
-
 // mailto: 只接受單一、形狀合理的 Email（無空白、?#&;,<> 等
 // 會改變 mailto 語意的字元）；主旨／內文一律 encodeURIComponent。
 export function mailtoHref(
@@ -234,46 +236,19 @@ export function mailtoHref(
   subject?: string,
   body?: string,
 ): string {
-  const address = email.trim();
-  if (
-    !address ||
-    CONTROL_OR_SPACE.test(address) ||
-    /[?#&;,<>"'()[\]\\]/.test(address)
-  ) {
-    return "";
-  }
-  const at = address.lastIndexOf("@");
-  if (at <= 0 || at === address.length - 1) return "";
-  const domain = address.slice(at + 1);
-  if (!domain.includes(".") || domain.startsWith(".") || domain.endsWith(".")) {
-    return "";
-  }
+  const address = normalizeEmailAddress(email);
+  if (!address) return "";
   const params: string[] = [];
   if (subject) params.push(`subject=${encodeURIComponent(subject)}`);
   if (body) params.push(`body=${encodeURIComponent(body)}`);
   return `mailto:${address}${params.length ? `?${params.join("&")}` : ""}`;
 }
 
-// 網站連結：只允許 http/https；無 scheme 時補 https://。
-// javascript:/data:/file: 等一律拒絕，空白／控制字元拒絕，
-// 含帳密的 URL（user:pass@host，釣魚常用）拒絕。
+// 網站連結與 vCard 共用 server/src/webUrl.ts：只允許
+// http/https 或 bare host/host:port，危險 scheme 與含帳密
+// URL 一律拒絕。
 export function webHref(value: string): string {
-  const raw = value.trim();
-  if (!raw || CONTROL_OR_SPACE.test(raw)) return "";
-  const candidate = /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(raw)
-    ? raw
-    : raw.startsWith("//")
-      ? `https:${raw}`
-      : `https://${raw}`;
-  let url: URL;
-  try {
-    url = new URL(candidate);
-  } catch {
-    return "";
-  }
-  if (url.protocol !== "http:" && url.protocol !== "https:") return "";
-  if (!url.hostname || url.username || url.password) return "";
-  return url.href;
+  return normalizeWebUrl(value);
 }
 
 // 背景來源連結：只允許 https（與伺服器 fitBackground 同規則，

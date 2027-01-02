@@ -30,7 +30,7 @@ export function BottomNav({
       <div className="mx-auto grid max-w-xl grid-cols-3 items-end px-4">
         <button
           type="button"
-          aria-pressed={view === "list"}
+          aria-current={view === "list" ? "page" : undefined}
           onClick={onList}
           className={`flex flex-col items-center gap-0.5 py-2.5 text-sm font-black ${view === "list" ? "text-[var(--panel-accent)]" : "text-[var(--panel-dim)]"}`}
         >
@@ -39,7 +39,7 @@ export function BottomNav({
         </button>
         <button
           type="button"
-          aria-pressed={view === "scan"}
+          aria-current={view === "scan" ? "page" : undefined}
           aria-label={
             scanQueueCount > 0
               ? `掃描名片，佇列處理中 ${scanQueueCount} 張`
@@ -75,7 +75,7 @@ export function BottomNav({
         </button>
         <button
           type="button"
-          aria-pressed={view === "edit"}
+          aria-current={view === "edit" ? "page" : undefined}
           onClick={onManual}
           className={`flex flex-col items-center gap-0.5 py-2.5 text-sm font-black ${view === "edit" ? "text-[var(--panel-accent)]" : "text-[var(--panel-dim)]"}`}
         >

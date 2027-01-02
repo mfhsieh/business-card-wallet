@@ -193,7 +193,7 @@ export async function openZipIndex(
     count > MAX_ENTRIES ||
     centralSize > MAX_CENTRAL_BYTES ||
     centralOffset > eocd ||
-    centralOffset + centralSize > blob.size
+    centralOffset + centralSize > eocd
   ) {
     throw corruptError();
   }
@@ -210,6 +210,7 @@ export async function openZipIndex(
   const entries: ZipEntryMeta[] = [];
   const byName = new Map<string, ZipEntryMeta>();
   let totalDeclaredBytes = 0;
+  let totalCompressedBytes = 0;
   let pos = 0;
   for (let index = 0; index < count; index++) {
     if (pos + 46 > central.length || view.getUint32(pos, true) !== 0x02014b50) {
@@ -225,11 +226,12 @@ export async function openZipIndex(
     const commentLength = view.getUint16(pos + 32, true);
     const localOffset = view.getUint32(pos + 42, true);
     const nameStart = pos + 46;
-    if (nameStart + nameLength > central.length) throw corruptError();
+    const entryEnd = nameStart + nameLength + extraLength + commentLength;
+    if (entryEnd > central.length) throw corruptError();
     const name = decoder.decode(
       central.subarray(nameStart, nameStart + nameLength),
     );
-    pos = nameStart + nameLength + extraLength + commentLength;
+    pos = entryEnd;
 
     if (name.endsWith("/")) continue; // directory entry
     if (flags & 0x0001) {
@@ -245,6 +247,23 @@ export async function openZipIndex(
       );
     }
     if (size > MAX_ENTRY_BYTES) throw corruptError();
+    // Compressed segment bound: readEntry loads the whole segment
+    // before inflating, so a crafted header declaring a tiny
+    // output but a huge compressed segment must be rejected at
+    // index time, not after allocating hundreds of MB. Deflate
+    // output is never legitimately far past the input size
+    // (stored blocks add only a few bytes per 64 KB), so allow
+    // 1 MB of slack past the declared size / entry cap.
+    if (
+      (method !== 0 && method !== 8) ||
+      compressedSize > MAX_ENTRY_BYTES + 1024 * 1024 ||
+      compressedSize > size + 1024 * 1024 ||
+      localOffset >= centralOffset
+    ) {
+      throw corruptError();
+    }
+    totalCompressedBytes += compressedSize;
+    if (totalCompressedBytes > MAX_ZIP_BYTES) throw corruptError();
     totalDeclaredBytes += size;
     if (totalDeclaredBytes > maxTotalBytes) {
       throw new Error("備份檔解壓後過大，無法匯入，請確認選擇的是先前匯出的備份檔案。");
@@ -269,6 +288,9 @@ export async function openZipIndex(
     byName.set(name, meta);
     entries.push(meta);
   }
+  // The parsed entries must consume the central directory
+  // exactly: trailing bytes mean the directory size/count lied.
+  if (pos !== central.length) throw corruptError();
 
   const entryDataRange = async (
     entry: ZipEntryMeta,
@@ -303,7 +325,9 @@ export async function openZipIndex(
     if (localName !== entry.name) throw corruptError();
     const start = entry.localOffset + 30 + localNameLength + localExtraLength;
     const end = start + entry.compressedSize;
-    if (end > blob.size) throw corruptError();
+    // Entry data lives before the central directory; a segment
+    // reaching into/over it (or past the file) is corrupt.
+    if (start > centralOffset || end > centralOffset) throw corruptError();
     return { start, end };
   };
 

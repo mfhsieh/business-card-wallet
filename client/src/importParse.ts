@@ -5,6 +5,12 @@ import { splitName } from "./nameUtils";
 import { deriveStructured } from "./deriveForm";
 import { joinTags } from "../../server/src/tags";
 import { jsonByteLength } from "../../server/src/textBytes";
+import {
+  BACKGROUND_LIMIT,
+  EMAIL_BODY_LIMIT,
+  EMAIL_SUBJECT_LIMIT,
+  NOTES_LIMIT,
+} from "../../server/src/cardLimits";
 
 export type ImportCardPayload = {
   fields: FormFields;
@@ -585,7 +591,7 @@ export function parseVCardImport(text: string): NormalizedImport[] {
           break;
         }
         case "NOTE":
-          fields.notes = vcardUnescape(value).slice(0, 2000);
+          fields.notes = vcardUnescape(value).slice(0, NOTES_LIMIT);
           break;
         case "CATEGORIES":
           // Split on unescaped commas first, so a category that
@@ -710,10 +716,10 @@ export function normalizeImportCard(entry: unknown): NormalizedImport {
     district: pickLim(200, "locality", "district"),
     country: pickLim(200, "country"),
     category: categories,
-    notes: pickLim(2000, "note", "notes"),
-    background: (pick("background") || summaries).slice(0, 8000),
-    emailSubject: pickLim(300, "emailSubject"),
-    emailBody: pickLim(8000, "emailBody"),
+    notes: pickLim(NOTES_LIMIT, "note", "notes"),
+    background: (pick("background") || summaries).slice(0, BACKGROUND_LIMIT),
+    emailSubject: pickLim(EMAIL_SUBJECT_LIMIT, "emailSubject"),
+    emailBody: pickLim(EMAIL_BODY_LIMIT, "emailBody"),
   };
   const rawSources = Array.isArray(record.backgroundSources)
     ? record.backgroundSources
@@ -759,8 +765,14 @@ export function normalizeImportCard(entry: unknown): NormalizedImport {
     pickString(record, "originalImageBase64") ||
     null;
   let createdAt = pickString(record, "createdAt") || pick("createdAt") || null;
+  if (createdAt && Number.isNaN(Date.parse(createdAt))) createdAt = null;
   if (!createdAt && typeof record.timestamp === "number") {
-    createdAt = new Date(record.timestamp).toISOString();
+    // One malformed/huge timestamp must not fail the whole
+    // import; that card simply falls back to import time.
+    const parsed = new Date(record.timestamp);
+    createdAt = Number.isFinite(parsed.getTime())
+      ? parsed.toISOString()
+      : null;
   }
   const cropQuad = pickCropQuad(record.cropQuad ?? inner.cropQuad);
   // An oversized photo is dropped, not the whole card/batch —

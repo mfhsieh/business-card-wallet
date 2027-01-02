@@ -28,7 +28,7 @@ import { copyTextToClipboard } from "./copyText";
 import { handleMailtoClick, httpsHref, logNativeProtocolClick, mailtoHref, webHref } from "./externalLinks";
 import { SenderHistoryField } from "./SenderHistoryField";
 import type { SenderField, SenderProfileData } from "../../server/src/senderHistory";
-import { CURRENT_COMMIT, UPDATE_REPO_URL, buildUpdateInstruction, isCurrentCommitUnset, shortCommit } from "../../server/src/updateCheck";
+import { CURRENT_COMMIT, UPDATE_REPO_URL, buildUpdateInstruction, isCurrentCommitUnset, parseUpdateCheckResult, shortCommit } from "../../server/src/updateCheck";
 import { PhotoLightbox } from "./PhotoLightbox";
 import { BottomNav } from "./BottomNav";
 import { CardThumb } from "./CardThumb";
@@ -331,6 +331,22 @@ export function App() {
   // rebuild the same variant that was exported. The original photo
   // is never enhanced, so restoring it clears this.
   const [photoEnhanced, setPhotoEnhanced] = useState(false);
+  // Ref mirrors for save completion: edits made while a save is in
+  // flight must not be mistaken for the snapshot that was stored.
+  const previewUrlRef = useRef(previewUrl);
+  previewUrlRef.current = previewUrl;
+  const pendingImageRef = useRef(pendingImage);
+  pendingImageRef.current = pendingImage;
+  const photoRemovedRef = useRef(photoRemoved);
+  photoRemovedRef.current = photoRemoved;
+  const sourcePhotoRef = useRef(sourcePhoto);
+  sourcePhotoRef.current = sourcePhoto;
+  const cropQuadRef = useRef(cropQuad);
+  cropQuadRef.current = cropQuad;
+  const photoIsOriginalRef = useRef(photoIsOriginal);
+  photoIsOriginalRef.current = photoIsOriginal;
+  const photoEnhancedRef = useRef(photoEnhanced);
+  photoEnhancedRef.current = photoEnhanced;
   // Deferred-photo import still owes the open card its photo
   // (2026-12-28「照片延後」): detail shows a「照片補齊中」
   // placeholder until the photo phase lands it (refreshDetailPhoto
@@ -571,6 +587,22 @@ export function App() {
   const scanQueueRef = useRef<ScanQueueItem[]>([]);
   const scanQueueSeqRef = useRef(0);
   const scanWorkerRunningRef = useRef(false);
+  // Failed queue item currently open in manual edit. It stays in
+  // the queue (photo retained) until that edit actually saves;
+  // abandoning the edit leaves it failed and retryable. The
+  // session ties removal to this draft, not a later screen.
+  const [editingScanQueueItemId, setEditingScanQueueItemId] =
+    useState<number | null>(null);
+  const editingScanQueueItemRef = useRef<{
+    id: number;
+    session: number;
+  } | null>(null);
+  function setEditingScanQueueItem(
+    next: { id: number; session: number } | null,
+  ) {
+    editingScanQueueItemRef.current = next;
+    setEditingScanQueueItemId(next?.id ?? null);
+  }
   // 佇列存檔後的清單 invalidate 合併（2026-12-28 code review
   // P1：每存一張全量 refetch，連拍 N 張就是 N 次全清單重抓，
   // 1,000 張時 O(n²)）：佇列未清空前只排程、最長等 10 秒，
@@ -854,6 +886,62 @@ export function App() {
   // re-send; pagehide/visibility/interval refresh it anyway so
   // the saved timestamp stays inside the restore window.
   const lastServerNavSignatureRef = useRef("");
+  // Server nav writes are serialized with latest-wins coalescing:
+  // parallel fire-and-forget saves could land out of order and
+  // restore an older page. While one save is in flight only the
+  // newest pending state is kept, then sent after it settles.
+  const navServerSaveInFlightRef = useRef(false);
+  const navServerSavePendingRef = useRef<{
+    normalized: ReturnType<typeof normalizeNavState>;
+    signature: string;
+    reason: string;
+  } | null>(null);
+  function sendNavStateToServer(
+    normalized: ReturnType<typeof normalizeNavState>,
+    signature: string,
+    reason: string,
+  ) {
+    if (navServerSaveInFlightRef.current) {
+      navServerSavePendingRef.current = { normalized, signature, reason };
+      return;
+    }
+    navServerSaveInFlightRef.current = true;
+    void api
+      .saveNavState(normalized)
+      .then(() => {
+        logNav(
+          "nav-server-save",
+          `reason=${reason} result=ok view=${normalized.view} ` +
+            `card=${normalized.cardId ?? "-"} tab=${normalized.detailTab}`,
+        );
+      })
+      .catch((error: unknown) => {
+        if (
+          lastServerNavSignatureRef.current === signature &&
+          !navServerSavePendingRef.current
+        ) {
+          lastServerNavSignatureRef.current = "";
+        }
+        logNav(
+          "nav-server-save",
+          `reason=${reason} result=error err=${errName(error)} ` +
+            `view=${normalized.view} card=${normalized.cardId ?? "-"} ` +
+            `tab=${normalized.detailTab}`,
+        );
+      })
+      .finally(() => {
+        navServerSaveInFlightRef.current = false;
+        const pending = navServerSavePendingRef.current;
+        navServerSavePendingRef.current = null;
+        if (pending) {
+          sendNavStateToServer(
+            pending.normalized,
+            pending.signature,
+            pending.reason,
+          );
+        }
+      });
+  }
 
   function writeNavState(
     override?: {
@@ -927,28 +1015,11 @@ export function App() {
       serverRefreshReasons.includes(reason)
     ) {
       lastServerNavSignatureRef.current = signature;
-      const normalized = normalizeNavState(state, navScrollYRef.current);
-      void api
-        .saveNavState(normalized)
-        .then(() => {
-          logNav(
-            "nav-server-save",
-            `reason=${reason} result=ok view=${normalized.view} ` +
-              `card=${normalized.cardId ?? "-"} tab=${normalized.detailTab}`,
-          );
-        })
-        .catch((error: unknown) => {
-          // Allow the next write to retry the same page.
-          if (lastServerNavSignatureRef.current === signature) {
-            lastServerNavSignatureRef.current = "";
-          }
-          logNav(
-            "nav-server-save",
-            `reason=${reason} result=error err=${errName(error)} ` +
-              `view=${normalized.view} card=${normalized.cardId ?? "-"} ` +
-              `tab=${normalized.detailTab}`,
-          );
-        });
+      sendNavStateToServer(
+        normalizeNavState(state, navScrollYRef.current),
+        signature,
+        reason,
+      );
     }
     if (
       (reason !== "auto" && reason !== "scroll") ||
@@ -1145,17 +1216,20 @@ export function App() {
       const raw = localStorage.getItem(CACHE_KEY);
       if (raw) {
         const cached = JSON.parse(raw) as {
-          commit?: string;
-          at?: number;
-          result?: Awaited<ReturnType<typeof api.checkForUpdate>>;
+          commit?: unknown;
+          at?: unknown;
+          result?: unknown;
         };
+        const result = parseUpdateCheckResult(cached.result);
         if (
           cached.commit === CURRENT_COMMIT &&
           typeof cached.at === "number" &&
+          Number.isFinite(cached.at) &&
+          Date.now() - cached.at >= 0 &&
           Date.now() - cached.at < CACHE_MS &&
-          cached.result
+          result &&
+          result.currentCommit === CURRENT_COMMIT
         ) {
-          const result = cached.result;
           setUpdateCheck((prev) => prev ?? result);
           return;
         }
@@ -1282,6 +1356,24 @@ export function App() {
   // quiet-zone effect below.
   const qrPngCacheRef = useRef<{ vcard: string; blob: Blob } | null>(null);
   const qrPngPendingRef = useRef<string | null>(null);
+  // QR encoding is memoized on the vCard text: unrelated renders
+  // on the share tab (toasts, research status) no longer rebuild
+  // the vCard and QR bitstream every time.
+  const qrVcard = useMemo(
+    () =>
+      view === "detail" && detailTab === "share"
+        ? buildVCard(fields, cardUpdatedAt)
+        : "",
+    [view, detailTab, fields, cardUpdatedAt],
+  );
+  const qrCode = useMemo(
+    () => (qrVcard ? encodeQrUtf8(qrVcard) : null),
+    [qrVcard],
+  );
+  const qrPath = useMemo(
+    () => (qrCode ? qrSvgPath(qrCode.modules) : ""),
+    [qrCode],
+  );
 
   // Give the on-screen QR its white quiet zone (see addQrQuietZone).
   // Runs after every render: cheap and idempotent, and re-applies when
@@ -1298,7 +1390,7 @@ export function App() {
   // editing fields changes the vCard text and re-renders.
   useEffect(() => {
     if (view !== "detail" || detailTab !== "share") return;
-    const vcard = buildVCard(fields, cardUpdatedAt);
+    const vcard = qrVcard;
     if (new TextEncoder().encode(vcard).length > QR_MAX_PAYLOAD_BYTES) return;
     if (qrPngCacheRef.current?.vcard === vcard) return;
     if (qrPngPendingRef.current === vcard) return;
@@ -2448,6 +2540,21 @@ export function App() {
       removePhoto: boolean;
       expectedVersion: number | null;
       idempotencyKey: string | null;
+      // Screen state at click time, compared on completion so
+      // edits made while saving are kept as unsaved instead of
+      // being cleared/reset as if they had been stored.
+      screenState: {
+        previewUrl: string | null;
+        pendingImage: string | null;
+        photoRemoved: boolean;
+        sourcePhoto: { previewUrl: string; dataBase64: string } | null;
+        cropQuad: CardPoint[] | null;
+        photoIsOriginal: boolean;
+        photoEnhanced: boolean;
+        recognizeNote: string;
+        correctionNote: string;
+        sources: Source[];
+      };
       // 清空草稿的存回：snapshot.fields 的主旨／內文已清空，這裡記
       // 下確認當下的主旨／內文／想提到的事，存回成功後才清畫面，
       // 且只清仍與當下相同的值——儲存進行中使用者新打的文字不被
@@ -2489,6 +2596,14 @@ export function App() {
           `pendingResearch=${pendingResearchSession === snapshot.session} ${navSnap()}`,
       );
       if (snapshot.session !== cardSessionRef.current) {
+        // A scan-queue manual edit that saved is complete even if
+        // the user moved on while it was in flight: the card (and
+        // photo) now exists, so the failed queue item is removed.
+        if (editingScanQueueItemRef.current?.session === snapshot.session) {
+          const editingId = editingScanQueueItemRef.current.id;
+          setEditingScanQueueItem(null);
+          removeScanQueueItem(editingId);
+        }
         // Saved against its own card, but the user is looking at
         // another one now: do not hijack the screen or overwrite
         // its cardId with the saved card's.
@@ -2512,9 +2627,60 @@ export function App() {
         (snapshot.id === null
           ? cardIdRef.current === null
           : cardIdRef.current === id);
+      const expectedScreenFields = snapshot.clearDraft
+        ? {
+            ...snapshot.fields,
+            emailSubject: snapshot.clearDraft.subject,
+            emailBody: snapshot.clearDraft.body,
+          }
+        : snapshot.fields;
+      const changedDuringSave =
+        onSaveScreen &&
+        (JSON.stringify(fieldsRef.current) !==
+          JSON.stringify(expectedScreenFields) ||
+          (snapshot.clearDraft !== undefined &&
+            purposeRef.current !== snapshot.clearDraft.purpose) ||
+          previewUrlRef.current !== snapshot.screenState.previewUrl ||
+          pendingImageRef.current !== snapshot.screenState.pendingImage ||
+          photoRemovedRef.current !== snapshot.screenState.photoRemoved ||
+          (sourcePhotoRef.current?.previewUrl ?? null) !==
+            (snapshot.screenState.sourcePhoto?.previewUrl ?? null) ||
+          JSON.stringify(cropQuadRef.current) !==
+            JSON.stringify(snapshot.screenState.cropQuad) ||
+          photoIsOriginalRef.current !==
+            snapshot.screenState.photoIsOriginal ||
+          photoEnhancedRef.current !== snapshot.screenState.photoEnhanced);
+      if (editingScanQueueItemRef.current?.session === snapshot.session) {
+        const editingId = editingScanQueueItemRef.current.id;
+        setEditingScanQueueItem(null);
+        removeScanQueueItem(editingId);
+      }
       // The edit is committed; the pre-edit snapshot no longer
-      // applies (a later cancel must not resurrect it).
-      editSnapshotRef.current = null;
+      // applies (a later cancel must not resurrect it). When newer
+      // edits arrived during the save, cancel instead returns to
+      // the just-saved snapshot, discarding only those newer edits.
+      editSnapshotRef.current = changedDuringSave
+        ? {
+            cardId: id,
+            fields: cloneFormFields(snapshot.fields),
+            previewUrl: snapshot.screenState.previewUrl,
+            pendingImage: null,
+            photoRemoved: false,
+            sourcePhoto: snapshot.screenState.sourcePhoto
+              ? { ...snapshot.screenState.sourcePhoto }
+              : null,
+            cropQuad: snapshot.cropQuad
+              ? snapshot.cropQuad.map((pt) => ({ ...pt }))
+              : null,
+            photoIsOriginal: snapshot.screenState.photoIsOriginal,
+            photoEnhanced: snapshot.photoEnhanced,
+            recognizeNote: snapshot.screenState.recognizeNote,
+            correctionNote: snapshot.screenState.correctionNote,
+            sources: snapshot.screenState.sources.map((source) => ({
+              ...source,
+            })),
+          }
+        : null;
       cardIdRef.current = id;
       setCardId(id);
       detailBaselineRef.current = {
@@ -2543,11 +2709,22 @@ export function App() {
         setPurpose((prev) => (prev === cleared.purpose ? "" : prev));
         setConfirmClearDraft(false);
       }
-      setPendingImage(null);
-      setPhotoRemoved(false);
+      if (!changedDuringSave) {
+        setPendingImage(null);
+        setPhotoRemoved(false);
+      }
       setSaveError("");
-      setNotice(notice, duplicates.length ? NOTICE_ERROR_MS : NOTICE_INFO_MS);
-      if (onSaveScreen) {
+      setNotice(
+        changedDuringSave
+          ? snapshot.clearDraft
+            ? "追蹤信草稿已清空；等待期間輸入的新內容尚未儲存。"
+            : `已儲存按下儲存當下的內容；等待期間的新修改尚未儲存，請再按一次儲存。${duplicates.length ? `注意：與既有名片「${duplicates.join("、")}」的 Email 或手機相同，可能是同一人。` : ""}`
+          : notice,
+        duplicates.length || changedDuringSave
+          ? NOTICE_ERROR_MS
+          : NOTICE_INFO_MS,
+      );
+      if (onSaveScreen && !changedDuringSave) {
         if (
           snapshot.id === null &&
           pendingResearchSession !== snapshot.session
@@ -3086,6 +3263,7 @@ export function App() {
     setConfirmDiscardManual(false);
     addPhotoOnlyRef.current = false;
     editSnapshotRef.current = null;
+    setEditingScanQueueItem(null);
     setCorrecting(false);
     setRotating(false);
     setApplyingCrop(false);
@@ -3192,6 +3370,7 @@ export function App() {
     setDraftRecognized(false);
     addPhotoOnlyRef.current = false;
     editSnapshotRef.current = null;
+    setEditingScanQueueItem(null);
     setCorrecting(false);
     setRotating(false);
     setApplyingCrop(false);
@@ -3662,19 +3841,27 @@ export function App() {
   }, [view, cardId, detailTab, detailOrderSource]);
 
   useEffect(() => {
-    let frame = 0;
+    // Scroll position is recorded at most every 250ms (trailing):
+    // writing both storages on every animation frame during a
+    // long scroll is pure churn, and pagehide/visibility writes
+    // still capture the final position on leaving.
+    let timer = 0;
+    let lastWriteAt = 0;
+    const flush = () => {
+      timer = 0;
+      lastWriteAt = Date.now();
+      writeNavState(undefined, "scroll");
+    };
     const onScroll = () => {
       navScrollYRef.current = window.scrollY;
-      if (frame) return;
-      frame = requestAnimationFrame(() => {
-        frame = 0;
-        writeNavState(undefined, "scroll");
-      });
+      if (timer) return;
+      const wait = Math.max(0, 250 - (Date.now() - lastWriteAt));
+      timer = window.setTimeout(flush, wait);
     };
     window.addEventListener("scroll", onScroll, { passive: true });
     return () => {
       window.removeEventListener("scroll", onScroll);
-      if (frame) cancelAnimationFrame(frame);
+      if (timer) window.clearTimeout(timer);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -3864,6 +4051,7 @@ export function App() {
       setCorrectionNote(snapshot.correctionNote);
       setSources(snapshot.sources.map((s) => ({ ...s })));
     }
+    if (target !== "detail") setEditingScanQueueItem(null);
     setShowCropEditor(false);
     setSaveError("");
     setView(target);
@@ -4036,7 +4224,7 @@ export function App() {
       setNotice("請選擇影像檔案（拍照或上傳名片照片）。", NOTICE_ERROR_MS);
       return;
     }
-    if (correcting || recognize.isPending || applyingCrop || restoringPhoto) return;
+    if (correcting || recognize.isPending || applyingCrop || restoringPhoto || rotating) return;
     const generation = ++photoGenerationRef.current;
     const session = cardSessionRef.current;
     // Bound to the card/draft the photo was picked for: if the user
@@ -4337,6 +4525,7 @@ export function App() {
   }, [scanQueue]);
 
   function retryScanQueueItem(id: number) {
+    if (editingScanQueueItemRef.current?.id === id) return;
     updateScanQueue((items) =>
       items.map((item) =>
         item.id === id
@@ -4349,6 +4538,9 @@ export function App() {
   function removeScanQueueItem(id: number) {
     const item = scanQueueRef.current.find((entry) => entry.id === id);
     if (!item || item.status === "processing") return;
+    // The manual-edit draft still needs this photo until it saves
+    // or the edit is abandoned (which clears the marker first).
+    if (editingScanQueueItemRef.current?.id === id) return;
     // done 項目 thumbUrl 已釋放為 null。
     if (item.thumbUrl) URL.revokeObjectURL(item.thumbUrl);
     updateScanQueue((items) => items.filter((entry) => entry.id !== id));
@@ -4364,12 +4556,17 @@ export function App() {
   }
 
   // 失敗項目轉手動編輯：帶著校正後照片與已辨識欄位進確認
-  // 表單（返回掃描頁），項目自佇列移除，存檔走一般儲存流程。
-  // 連校正都失敗（無 processed）時只帶原照片進表單，不辨識
-  // 覆寫欄位。
+  // 表單（返回掃描頁）。項目保留在佇列直到手動存檔成功，
+  // 放棄編輯照片仍在、可重試；存檔沿用佇列的 idempotency
+  // key，先前存檔若已提交但回應遺失，同一 key 套用到同一張
+  // 卡，不重複建卡也不吞掉手動修正。連校正都失敗（無
+  // processed）時只帶原照片進表單，不辨識覆寫欄位。
   function editScanQueueItem(item: ScanQueueItem) {
-    removeScanQueueItem(item.id);
+    if (editingScanQueueItemRef.current?.id === item.id) return;
     resetForm();
+    const session = cardSessionRef.current;
+    setEditingScanQueueItem({ id: item.id, session });
+    draftSaveKeyRef.current = { session, key: item.saveKey };
     setFormOrigin("scan");
     setDraftRecognized(true);
     if (item.fields) setFields(cloneFormFields(item.fields));
@@ -4428,7 +4625,7 @@ export function App() {
   }
 
   async function openCropEditor() {
-    if (!previewUrl || correcting || recognize.isPending || applyingCrop || restoringPhoto) return;
+    if (!previewUrl || correcting || recognize.isPending || applyingCrop || restoringPhoto || rotating) return;
     adoptCurrentPhotoAsSource();
     // No saved range (card from before ranges were persisted): run
     // the same boundary detection as upload over the original photo
@@ -4455,7 +4652,7 @@ export function App() {
   }
 
   async function applyCrop(quad: CardPoint[]) {
-    if (!sourcePhoto || applyingCrop || restoringPhoto) return;
+    if (!sourcePhoto || correcting || recognize.isPending || applyingCrop || restoringPhoto || rotating) return;
     const source = sourcePhoto;
     const generation = photoGenerationRef.current;
     setApplyingCrop(true);
@@ -4531,7 +4728,7 @@ export function App() {
   }
 
   async function restoreOriginalPhoto() {
-    if (!sourcePhoto || applyingCrop || restoringPhoto) return;
+    if (!sourcePhoto || correcting || recognize.isPending || applyingCrop || restoringPhoto || rotating) return;
     const source = sourcePhoto;
     const previousPreview = previewUrl;
     const previousPhotoIsOriginal = photoIsOriginal;
@@ -4611,7 +4808,7 @@ export function App() {
   }
 
   async function reRecognize() {
-    if (!previewUrl || correcting || recognize.isPending || applyingCrop || restoringPhoto) return;
+    if (!previewUrl || correcting || recognize.isPending || applyingCrop || restoringPhoto || rotating) return;
     // The previewed photo is the uncropped original (just restored):
     // re-run the full preprocessing first — auto-crop to the card,
     // perspective warp, orientation/deskew — then recognize the
@@ -4795,6 +4992,17 @@ export function App() {
 
   useEffect(() => {
     const onPaste = (event: ClipboardEvent) => {
+      // Pasting into a text field is text entry first: never
+      // hijack it as a photo even when the clipboard also
+      // carries an image (e.g. copied from a web page).
+      const target = event.target as HTMLElement | null;
+      if (
+        target?.closest(
+          "input, textarea, select, [contenteditable]",
+        )
+      ) {
+        return;
+      }
       const file = Array.from(event.clipboardData?.files ?? []).find((f) =>
         f.type.startsWith("image/"),
       );
@@ -4873,6 +5081,21 @@ export function App() {
             : cropQuad.map((pt) => ({ ...pt })),
         photoEnhanced: photoRemoved ? false : photoEnhanced,
         removePhoto: photoRemoved && cardId !== null,
+        screenState: {
+          previewUrl,
+          pendingImage: null,
+          photoRemoved,
+          sourcePhoto: sourcePhoto ? { ...sourcePhoto } : null,
+          cropQuad:
+            photoRemoved || !cropQuad
+              ? null
+              : cropQuad.map((pt) => ({ ...pt })),
+          photoIsOriginal,
+          photoEnhanced: photoRemoved ? false : photoEnhanced,
+          recognizeNote,
+          correctionNote,
+          sources: sources.map((source) => ({ ...source })),
+        },
         ...saveConcurrencyTokens(session),
       };
     }
@@ -4915,15 +5138,39 @@ export function App() {
       quad = fullFrameCropQuad();
       setCropQuad(quad);
     }
+    const savedQuad = (quad ?? fullFrameCropQuad()).map((pt) => ({
+      ...pt,
+    }));
     return {
       id: cardId,
       session,
       fields: cloneFormFields(fields),
       imageBase64: pendingImage,
       originalImageBase64,
-      cropQuad: (quad ?? fullFrameCropQuad()).map((pt) => ({ ...pt })),
+      cropQuad: savedQuad,
       photoEnhanced,
       removePhoto: false,
+      screenState: {
+        previewUrl,
+        pendingImage,
+        photoRemoved: false,
+        sourcePhoto: sourcePhoto
+          ? {
+              previewUrl: sourcePhoto.previewUrl,
+              dataBase64: originalImageBase64 ?? sourcePhoto.dataBase64,
+            }
+          : {
+              previewUrl:
+                previewUrl ?? `data:image/jpeg;base64,${pendingImage}`,
+              dataBase64: pendingImage,
+            },
+        cropQuad: savedQuad.map((pt) => ({ ...pt })),
+        photoIsOriginal,
+        photoEnhanced,
+        recognizeNote,
+        correctionNote,
+        sources: sources.map((source) => ({ ...source })),
+      },
       ...saveConcurrencyTokens(session),
     };
   }
@@ -5127,12 +5374,23 @@ export function App() {
     });
   }
 
+  // Outcome lets multi-volume backup delivery advance only when
+  // the volume was actually handed off: share cancellation and
+  // the fallback panel keep the same volume current, so a missing
+  // volume is never silently skipped. "shared" means the share
+  // sheet was opened/resolved (the shell can resolve on open),
+  // not that the user finished saving it.
+  type DeliverOutcome =
+    | "shared"
+    | "cancelled"
+    | "download-started"
+    | "panel";
   async function deliverFile(
     filename: string,
     blob: Blob,
     prefix = "",
     shareTypes: string[] = [],
-  ) {
+  ): Promise<DeliverOutcome> {
     const file = pickShareFile(filename, blob, shareTypes);
     // Desktop never shares (see the rule above): shareable stays
     // false there, so the flow falls through to the direct download
@@ -5157,14 +5415,14 @@ export function App() {
           `${prefix}檔案：${filename}。若選擇「儲存到檔案」，可在「檔案」App 找到。`,
           NOTICE_LONG_MS,
         );
-        return;
+        return "shared";
       } catch (error) {
         if (error instanceof Error && error.name === "AbortError") {
           // User cancelled the share sheet: end here. No fallback
           // panel, no toast — cancelling was the choice. Close any
           // stale panel from an earlier file too.
           closeDelivery();
-          return;
+          return "cancelled";
         }
         // Sharing really failed (e.g. lost user activation after
         // async work): fall through to the panel, whose button is a
@@ -5174,8 +5432,8 @@ export function App() {
     }
     if (!isIOSDevice() && !shareable) {
       downloadFile(filename, blob);
-      setNotice(`${prefix}已下載 ${filename}，請在瀏覽器的下載資料夾查看。`, NOTICE_LONG_MS);
-      return;
+      setNotice(`${prefix}已開始下載 ${filename}，請在瀏覽器的下載資料夾查看。`, NOTICE_LONG_MS);
+      return "download-started";
     }
     showDeliveryPanel(
       filename,
@@ -5185,6 +5443,7 @@ export function App() {
         : `${prefix}檔案已準備好：${filename}。請點下方「下載檔案」儲存。`,
       shareTypes,
     );
+    return "panel";
   }
 
   async function shareDelivery() {
@@ -5499,34 +5758,51 @@ export function App() {
         return;
       }
       if (verified) {
-        // 分卷逐卷分享：每點一次分享一卷（分享面板一次一個
-        // 檔案），分享完最後一卷才回到「匯出」；取消分享也
-        // 進到下一卷提示，避免同一卷重複分享誤以為完成。
+        // 分卷逐卷交付：每點一次只交付一卷（分享面板一次一個
+        // 檔案；桌機連續自動下載也可能被瀏覽器擋下）。只有
+        // 分享面板已開啟或下載已開始才推進卷號；取消分享或
+        // 改走下方檔案面板時停在同一卷，不會缺卷還以為完成。
         const volumeIndex = Math.min(
           backupVolumeIndex,
           pkg.volumes.length - 1,
         );
         const volume = pkg.volumes[volumeIndex] as { blob: Blob };
         setBackupPhase("delivering");
+        let outcome: DeliverOutcome = "panel";
         try {
-          await deliverFile(
+          outcome = await deliverFile(
             backupFilename(pkg.photoMode, volumeIndex + 1, pkg.volumes.length),
             volume.blob,
             pkg.prefix,
           );
-        } finally {
-          if (volumeIndex + 1 < pkg.volumes.length) {
-            setBackupVolumeIndex(volumeIndex + 1);
-            setBackupPhase("ready");
+        } catch {
+          outcome = "panel";
+        }
+        if (outcome === "cancelled" || outcome === "panel") {
+          setBackupVolumeIndex(volumeIndex);
+          setBackupPhase("ready");
+          if (outcome === "cancelled") {
             setNotice(
-              `第 ${volumeIndex + 1} 卷已處理，請再點「分享備份」分享第 ${volumeIndex + 2} 卷（共 ${pkg.volumes.length} 卷）。`,
+              pkg.volumes.length > 1
+                ? `已取消分享，第 ${volumeIndex + 1} 卷尚未交付（共 ${pkg.volumes.length} 卷），請再點一次交付這一卷。`
+                : "已取消分享，備份尚未交付，請再點一次。",
               NOTICE_LONG_MS,
             );
-          } else {
-            backupCacheRef.current = null;
-            setBackupVolumeIndex(0);
-            setBackupPhase("idle");
           }
+          return;
+        }
+        if (volumeIndex + 1 < pkg.volumes.length) {
+          const action = outcome === "shared" ? "分享" : "下載";
+          setBackupVolumeIndex(volumeIndex + 1);
+          setBackupPhase("ready");
+          setNotice(
+            `第 ${volumeIndex + 1} 卷已${outcome === "shared" ? "開啟分享" : "開始下載"}，請再點「${action}備份」${action}第 ${volumeIndex + 2} 卷（共 ${pkg.volumes.length} 卷）。`,
+            NOTICE_LONG_MS,
+          );
+        } else {
+          backupCacheRef.current = null;
+          setBackupVolumeIndex(0);
+          setBackupPhase("idle");
         }
         return;
       }
@@ -5572,34 +5848,46 @@ export function App() {
         setNotice("匯出失敗，請稍後再試一次。", NOTICE_ERROR_MS);
         return;
       }
-      if (willShareFile("名片快手備份.zip", "application/zip")) {
-        // Mobile with file sharing: hold the package and let the
-        // button become「分享備份」for the second tap.
+      const shareBackup = willShareFile(
+        "名片快手備份.zip",
+        "application/zip",
+      );
+      if (shareBackup || result.pkg.volumes.length > 1) {
+        // Mobile sharing needs its own tap; multi-volume desktop
+        // downloads also go one volume per click, because a loop
+        // of automatic downloads can be blocked after the first
+        // file while the UI would imply every volume arrived.
         setBackupVolumeIndex(0);
         setBackupPhase("ready");
         setNotice(
-          `${result.pkg.prefix}打包完成，請點「分享備份」${result.pkg.volumes.length > 1 ? `（共 ${result.pkg.volumes.length} 卷，逐卷分享）` : ""}。`,
+          shareBackup
+            ? `${result.pkg.prefix}打包完成，請點「分享備份」${result.pkg.volumes.length > 1 ? `（共 ${result.pkg.volumes.length} 卷，逐卷分享）` : ""}。`
+            : `${result.pkg.prefix}打包完成，共 ${result.pkg.volumes.length} 卷，請逐卷點「下載備份」下載。`,
           NOTICE_LONG_MS,
         );
         return;
       }
-      // Desktop (or mobile without file sharing): download now,
-      // every volume in turn.
+      // Desktop single volume: download now in the same tap.
       setBackupPhase("delivering");
+      let outcome: DeliverOutcome = "panel";
       try {
-        for (let i = 0; i < result.pkg.volumes.length; i++) {
-          const volume = result.pkg.volumes[i] as { blob: Blob };
-          await deliverFile(
-            backupFilename(result.pkg.photoMode, i + 1, result.pkg.volumes.length),
-            volume.blob,
-            result.pkg.prefix,
-          );
-        }
-      } finally {
-        backupCacheRef.current = null;
-        setBackupVolumeIndex(0);
-        setBackupPhase("idle");
+        const volume = result.pkg.volumes[0] as { blob: Blob };
+        outcome = await deliverFile(
+          backupFilename(result.pkg.photoMode, 1, 1),
+          volume.blob,
+          result.pkg.prefix,
+        );
+      } catch {
+        outcome = "panel";
       }
+      if (outcome === "cancelled" || outcome === "panel") {
+        setBackupVolumeIndex(0);
+        setBackupPhase("ready");
+        return;
+      }
+      backupCacheRef.current = null;
+      setBackupVolumeIndex(0);
+      setBackupPhase("idle");
     } catch {
       backupCacheRef.current = null;
       setBackupPhase("idle");
@@ -5619,8 +5907,14 @@ export function App() {
     if (monthlyFetchingId !== null) return;
     if (monthlyHeld?.id === backup.id) {
       const held = monthlyHeld;
-      setMonthlyHeld(null);
-      await deliverFile(held.fileName, held.blob);
+      const outcome = await deliverFile(held.fileName, held.blob);
+      // Cancelled / fallback panel: keep the fetched zip held so
+      // the same button can retry without downloading it again.
+      if (outcome === "shared" || outcome === "download-started") {
+        setMonthlyHeld((prev) => (prev?.id === held.id ? null : prev));
+      } else if (outcome === "cancelled") {
+        setNotice("已取消分享，月備份尚未交付，可再點「分享備份」重試。", NOTICE_LONG_MS);
+      }
       return;
     }
     setMonthlyFetchingId(backup.id);
@@ -6384,6 +6678,13 @@ export function App() {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       const target = e.target as HTMLElement | null;
       if (target?.closest("input, textarea, select, [contenteditable], [data-resize-handle]")) return;
+      if (
+        document.querySelector(
+          '[aria-modal="true"], [role="dialog"][aria-label="檔案儲存"]',
+        )
+      ) {
+        return;
+      }
       if (e.key === "ArrowRight") switchCardRef.current(1, false);
       else if (e.key === "ArrowLeft") switchCardRef.current(-1, false);
     };
@@ -7106,7 +7407,7 @@ export function App() {
                           ? 11
                           : 12,
                   }}
-                  className={`tnum flex h-6 w-6 shrink items-center justify-center rounded-full font-black leading-none ${
+                  className={`tnum flex h-7 w-7 shrink items-center justify-center rounded-full font-black leading-none ${
                     activeIndex === entry.indexKey
                       ? "bg-[var(--accent)] text-[var(--on-accent)]"
                       : "text-[var(--dim)]"
@@ -7137,18 +7438,19 @@ export function App() {
     }`;
 
   // Backup button label follows the export phase: 匯出 → 打包中…
-  // → 分享備份 (mobile; desktop downloads right after packing,
-  // so it never reads 分享備份).
+  // → 分享／下載備份. Single-volume desktop downloads right
+  // after packing; multi-volume stays ready for one click per
+  // volume so no volume is silently blocked or skipped.
   const backupWillShare = willShareFile("名片快手備份.zip", "application/zip");
   const backupVolumeCount = backupCacheRef.current?.volumes.length ?? 1;
+  const backupDeliverLabel = backupWillShare ? "分享備份" : "下載備份";
   const backupButtonLabel =
     backupPhase === "packing"
       ? "打包中…"
-      : backupPhase === "ready" ||
-          (backupPhase === "delivering" && backupWillShare)
+      : backupPhase === "ready" || backupPhase === "delivering"
         ? backupVolumeCount > 1
-          ? `分享備份（第 ${backupVolumeIndex + 1}／共 ${backupVolumeCount} 卷）`
-          : "分享備份"
+          ? `${backupDeliverLabel}（第 ${backupVolumeIndex + 1}／共 ${backupVolumeCount} 卷）`
+          : backupDeliverLabel
         : "匯出";
 
   // 診斷紀錄 (navLog.ts): read fresh while the settings view is on
@@ -7958,7 +8260,14 @@ export function App() {
                         查看名片
                       </button>
                     )}
-                    {item.status === "failed" && (
+                    {item.status === "failed" &&
+                      editingScanQueueItemId === item.id && (
+                        <span className="rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-sm font-black">
+                          手動編輯中
+                        </span>
+                      )}
+                    {item.status === "failed" &&
+                      editingScanQueueItemId !== item.id && (
                       <>
                         <button
                           type="button"
@@ -7976,7 +8285,8 @@ export function App() {
                         </button>
                       </>
                     )}
-                    {item.status !== "processing" && (
+                    {item.status !== "processing" &&
+                      editingScanQueueItemId !== item.id && (
                       <button
                         type="button"
                         aria-label={`移除佇列項目${item.label ? ` ${item.label}` : ""}`}
@@ -8941,7 +9251,7 @@ export function App() {
                 // addQrQuietZone expands it to the single white quiet
                 // zone, and PNG/SVG export clone this same node, so
                 // all three carry the identical ECI bitstream.
-                const qr = encodeQrUtf8(buildVCard(fields, cardUpdatedAt));
+                const qr = qrCode;
                 return qr === null ? (
                   <p className="flex h-[200px] w-[200px] items-center justify-center px-4 text-center text-base text-[#22262d]">
                     資料過長，無法產生 QR Code，請改用
@@ -8956,7 +9266,7 @@ export function App() {
                     aria-label="名片 QR Code"
                   >
                     <rect x={0} y={0} width={qr.size} height={qr.size} fill="#ffffff" />
-                    <path d={qrSvgPath(qr.modules)} fill="#000000" />
+                    <path d={qrPath} fill="#000000" />
                   </svg>
                 );
               })()}

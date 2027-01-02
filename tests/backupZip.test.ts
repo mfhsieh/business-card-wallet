@@ -559,3 +559,44 @@ describe("backup import-limit pre-check (2026-12-28 review P1)", () => {
     ).not.toThrow();
   });
 });
+
+describe("crafted zip header bounds", () => {
+  async function mutatedZip(
+    mutate: (bytes: Uint8Array, view: DataView, central: number) => void,
+  ): Promise<Blob> {
+    const blob = await flatBackupZip();
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    let central = -1;
+    for (let i = 0; i + 4 <= bytes.length; i++) {
+      if (view.getUint32(i, true) === 0x02014b50) {
+        central = i;
+        break;
+      }
+    }
+    expect(central).toBeGreaterThan(0);
+    mutate(bytes, view, central);
+    return new Blob([bytes as BlobPart], { type: "application/zip" });
+  }
+
+  test("huge compressed segment with tiny declared size is rejected at index", async () => {
+    const blob = await mutatedZip((_bytes, view, central) => {
+      view.setUint32(central + 20, 300 * 1024 * 1024, true);
+    });
+    await expect(openZipIndex(blob)).rejects.toThrow("損壞");
+  });
+
+  test("central extra/comment overrunning the directory is rejected", async () => {
+    const blob = await mutatedZip((_bytes, view, central) => {
+      view.setUint16(central + 30, 0xffff, true); // extra length
+    });
+    await expect(openZipIndex(blob)).rejects.toThrow("損壞");
+  });
+
+  test("unsupported compression method is rejected at index", async () => {
+    const blob = await mutatedZip((_bytes, view, central) => {
+      view.setUint16(central + 10, 99, true);
+    });
+    await expect(openZipIndex(blob)).rejects.toThrow("損壞");
+  });
+});

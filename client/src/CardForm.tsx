@@ -141,15 +141,20 @@ export function CardForm(props: {
     fields,
     previewUrl !== null,
   );
+  // One busy matrix for every photo operation: rotation is photo
+  // work too, so crop/restore/re-recognize/replace/remove/drop
+  // all wait for it instead of racing the rotated result.
   const photoWorkBusy =
     photoBusy.correcting ||
     photoBusy.recognizing ||
     photoBusy.applyingCrop ||
-    photoBusy.restoringPhoto;
+    photoBusy.restoringPhoto ||
+    photoBusy.rotating;
   const dropHandlers = {
     onDragOver: (e: DragEvent<HTMLElement>) => e.preventDefault(),
     onDrop: (e: DragEvent<HTMLElement>) => {
       e.preventDefault();
+      if (photoWorkBusy) return;
       const file = e.dataTransfer.files[0];
       if (file) props.onDropPhoto(file, recognizeAddedPhoto);
     },
@@ -301,14 +306,14 @@ export function CardForm(props: {
                 <Crop size={18} /> 調整裁切
               </button>
               {props.canRestoreOriginal && (
-                <button type="button" className={secondaryBtn} onClick={props.onRestoreOriginal} disabled={photoBusy.correcting || photoBusy.applyingCrop || photoBusy.restoringPhoto}>
+                <button type="button" className={secondaryBtn} onClick={props.onRestoreOriginal} disabled={photoWorkBusy}>
                   <Undo2 size={18} /> 還原原圖
                 </button>
               )}
-              <button type="button" className={secondaryBtn} onClick={() => props.onRotate(-90)} disabled={photoBusy.rotating || photoWorkBusy}>
+              <button type="button" className={secondaryBtn} onClick={() => props.onRotate(-90)} disabled={photoWorkBusy}>
                 <RotateCcw size={18} /> 左轉 90°
               </button>
-              <button type="button" className={secondaryBtn} onClick={() => props.onRotate(90)} disabled={photoBusy.rotating || photoWorkBusy}>
+              <button type="button" className={secondaryBtn} onClick={() => props.onRotate(90)} disabled={photoWorkBusy}>
                 <RotateCw size={18} /> 右轉 90°
               </button>
               <button type="button" className={secondaryBtn} onClick={props.onReRecognize} disabled={photoWorkBusy}>
@@ -320,11 +325,11 @@ export function CardForm(props: {
               <button type="button" className={secondaryBtn} onClick={() => props.onPickPhoto("upload", recognizeAddedPhoto)} disabled={photoWorkBusy}>
                 <ImageUp size={18} /> 換一張
               </button>
-              <button type="button" className={`${secondaryBtn} text-[var(--danger)]`} onClick={props.onRemovePhoto} disabled={photoWorkBusy || photoBusy.rotating}>
+              <button type="button" className={`${secondaryBtn} text-[var(--danger)]`} onClick={props.onRemovePhoto} disabled={photoWorkBusy}>
                 <Trash2 size={18} /> 刪除照片
               </button>
             </div>
-            {(photoWorkBusy || photoBusy.rotating) && <Loader2 size={28} className="mt-3 animate-spin text-[var(--accent)]" />}
+            {photoWorkBusy && <Loader2 size={28} className="mt-3 animate-spin text-[var(--accent)]" />}
           </div>
         </section>
       ) : (

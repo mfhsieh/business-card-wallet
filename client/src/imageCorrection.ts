@@ -161,6 +161,39 @@ export function estimateSkewCorrection(
   };
 }
 
+// Input guards: a single photo file past 32 MB, or decoding past
+// 60 MP / 16000px on an edge, is not a business-card photo this
+// app can safely process on a phone (the stored photo is capped
+// at 1600px anyway). Normal phone photos (including 48 MP
+// captures) stay well inside these bounds.
+export const MAX_PHOTO_FILE_BYTES = 32 * 1024 * 1024;
+export const MAX_PHOTO_PIXELS = 60_000_000;
+export const MAX_PHOTO_EDGE = 16_000;
+export const MAX_SOURCE_CANVAS_EDGE = 4_000;
+
+export function photoDimensionsWithinLimits(
+  width: number,
+  height: number,
+): boolean {
+  return (
+    Number.isFinite(width) &&
+    Number.isFinite(height) &&
+    width > 0 &&
+    height > 0 &&
+    width <= MAX_PHOTO_EDGE &&
+    height <= MAX_PHOTO_EDGE &&
+    width * height <= MAX_PHOTO_PIXELS
+  );
+}
+
+function assertPhotoDimensions(width: number, height: number): void {
+  if (!photoDimensionsWithinLimits(width, height)) {
+    throw new Error(
+      "這張照片尺寸過大，無法處理，請改用較小的照片或直接拍照。",
+    );
+  }
+}
+
 function loadImage(src: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
     const img = new Image();
@@ -177,9 +210,15 @@ export async function fileToCanvas(
   file: File,
   maxSide = 1600,
 ): Promise<HTMLCanvasElement> {
+  if (file.size > MAX_PHOTO_FILE_BYTES) {
+    throw new Error(
+      "這張照片檔案過大（超過 32 MB），無法處理，請改用較小的照片或直接拍照。",
+    );
+  }
   const objectUrl = URL.createObjectURL(file);
   try {
     const img = await loadImage(objectUrl);
+    assertPhotoDimensions(img.naturalWidth, img.naturalHeight);
     const scale = Math.min(
       1,
       maxSide / Math.max(img.naturalWidth, img.naturalHeight),
@@ -335,15 +374,7 @@ export async function rotateImageSource(
   src: string,
   degreesClockwise: number,
 ): Promise<{ dataBase64: string; previewUrl: string }> {
-  const img = await loadImage(src);
-  const canvas = document.createElement("canvas");
-  canvas.width = img.naturalWidth;
-  canvas.height = img.naturalHeight;
-  const ctx = canvas.getContext("2d");
-  if (!ctx) throw new Error("影像處理失敗，請再試一次。");
-  ctx.fillStyle = "#ffffff";
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
-  ctx.drawImage(img, 0, 0);
+  const canvas = await imageSourceToCanvas(src);
   return canvasToJpeg(rotateCanvas(canvas, degreesClockwise));
 }
 
@@ -897,16 +928,31 @@ export function cropCanvasToQuad(
   }
 }
 
-/** Load an image source (data URL or same-origin blob URL) into a canvas. */
-export async function imageSourceToCanvas(src: string): Promise<HTMLCanvasElement> {
+/**
+ * Load an image source (data URL or same-origin blob URL) into a
+ * canvas capped at MAX_SOURCE_CANVAS_EDGE on the long edge.
+ * Stored photos are already ≤1600px; the cap only bounds
+ * imported/legacy originals so crop/rotate/rebuild never allocate
+ * a full 25 MP RGBA canvas. Crop quads are normalized, so the
+ * framing is unchanged.
+ */
+export async function imageSourceToCanvas(
+  src: string,
+  maxSide = MAX_SOURCE_CANVAS_EDGE,
+): Promise<HTMLCanvasElement> {
   const img = await loadImage(src);
+  assertPhotoDimensions(img.naturalWidth, img.naturalHeight);
+  const scale = Math.min(
+    1,
+    maxSide / Math.max(img.naturalWidth, img.naturalHeight),
+  );
   const canvas = document.createElement("canvas");
-  canvas.width = img.naturalWidth;
-  canvas.height = img.naturalHeight;
+  canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+  canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
   const ctx = canvas.getContext("2d");
   if (!ctx) throw new Error("影像處理失敗，請再試一次。");
   ctx.fillStyle = "#ffffff";
   ctx.fillRect(0, 0, canvas.width, canvas.height);
-  ctx.drawImage(img, 0, 0);
+  ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
   return canvas;
 }

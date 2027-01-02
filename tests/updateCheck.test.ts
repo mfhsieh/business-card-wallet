@@ -21,6 +21,7 @@ import {
   evaluateCompare,
   fetchUpdateStatus,
   isCurrentCommitUnset,
+  parseUpdateCheckResult,
   unsetVersionResult,
 } from "../server/src/updateCheck";
 
@@ -153,7 +154,7 @@ describe("fetchUpdateStatus", () => {
         }),
         { status: 200, headers: { "Content-Type": "application/json" } },
       );
-    }) as typeof fetch;
+    }) as unknown as typeof fetch;
     const result = await fetchUpdateStatus(fetchFn, EMBEDDED);
     expect(result.status).toBe("up-to-date");
     expect(seenUrl).toContain(
@@ -167,7 +168,7 @@ describe("fetchUpdateStatus", () => {
       const fetchFn = (async () => {
         calls += 1;
         throw new Error("must not be called");
-      }) as typeof fetch;
+      }) as unknown as typeof fetch;
       const result = await fetchUpdateStatus(fetchFn, unset);
       expect(calls).toBe(0);
       expect(result.status).toBe("unknown");
@@ -211,7 +212,7 @@ describe("fetchUpdateStatus", () => {
         }),
         { status: 200, headers: { "Content-Type": "application/json" } },
       );
-    }) as typeof fetch;
+    }) as unknown as typeof fetch;
     const result = await fetchUpdateStatus(fetchFn, injected);
     expect(seenUrl).toContain(
       `/repos/mfhsieh/business-card-wallet/compare/${injected}...main`,
@@ -223,14 +224,14 @@ describe("fetchUpdateStatus", () => {
 
   test("rate limit and network failure are honest errors", async () => {
     const limited = (async () =>
-      new Response("{}", { status: 403 })) as typeof fetch;
+      new Response("{}", { status: 403 })) as unknown as typeof fetch;
     const limitedResult = await fetchUpdateStatus(limited, EMBEDDED);
     expect(limitedResult.status).toBe("error");
     expect(limitedResult.message).toContain("額度");
 
     const offline = (async () => {
       throw new Error("offline");
-    }) as typeof fetch;
+    }) as unknown as typeof fetch;
     const offlineResult = await fetchUpdateStatus(offline, EMBEDDED);
     expect(offlineResult.status).toBe("error");
     expect(offlineResult.message).toContain("無法連線");
@@ -243,5 +244,41 @@ describe("buildUpdateInstruction (copy to the chat, no in-Space update)", () => 
     expect(buildUpdateInstruction(sha)).toBe(
       `請依 https://github.com/mfhsieh/business-card-wallet 的 commit ${sha} 更新名片快手。這是我同意更新的版本，即使之後有更新的 commit，也不要改用較新的版本。請保留全部名片資料、照片與備份，更新完成後，將 server/src/updateCheck.ts 的 CURRENT_COMMIT 改為這個 commit 的完整 SHA。`,
     );
+  });
+});
+
+describe("parseUpdateCheckResult (client cache shape)", () => {
+  const valid = {
+    status: "up-to-date" as const,
+    currentCommit: EMBEDDED,
+    latestCommit: EMBEDDED,
+    aheadBy: 0,
+    changedFileCount: 0,
+    codeFileCount: 0,
+    docOnly: false,
+    latestMessage: "",
+    message: "",
+    checkedAt: NOW,
+  };
+  test("accepts a well-formed cached result", () => {
+    expect(parseUpdateCheckResult(valid)).toEqual(valid);
+  });
+  test("rejects corrupt or inconsistent cache shapes", () => {
+    for (const bad of [
+      null,
+      "up-to-date",
+      { ...valid, status: "newer" },
+      { ...valid, currentCommit: "abc" },
+      { ...valid, latestCommit: "xyz" },
+      { ...valid, aheadBy: -1 },
+      { ...valid, changedFileCount: 1.5 },
+      { ...valid, docOnly: "yes" },
+      { ...valid, message: 42 },
+      { ...valid, checkedAt: "not-a-date" },
+      { ...valid, status: "update-available" },
+      { ...valid, docOnly: true, changedFileCount: 1, codeFileCount: 1 },
+    ]) {
+      expect(parseUpdateCheckResult(bad)).toBeNull();
+    }
   });
 });

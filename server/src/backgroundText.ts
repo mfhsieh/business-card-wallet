@@ -176,10 +176,29 @@ const GENERIC_TITLES = new Set([
   "專門委員", "職員", "先生", "女士", "小姐", "博士",
 ]);
 
+const GENERIC_DEPARTMENTS = new Set([
+  "資訊部", "資訊處", "資訊科", "資訊室", "資訊中心",
+  "人事部", "人事處", "人事室", "行政部", "行政處", "行政室",
+  "財務部", "財務處", "會計部", "會計室", "業務部", "業務處",
+  "行銷部", "行銷處", "研發部", "研發處", "工程部", "工程處",
+  "客服部", "客服中心", "管理部", "管理處", "秘書室", "辦公室",
+  "總經理室", "董事長室", "法務部", "法務室", "採購部", "製造部",
+  "生產部", "品質部", "品保部", "企劃部", "公關部", "稽核室",
+]);
+
+export function isSpecificDepartment(department: string): boolean {
+  const dept = department.trim().replace(/\s+/g, "");
+  if (!dept || GENERIC_DEPARTMENTS.has(dept)) return false;
+  // Short unit names are common across organisations; a longer
+  // named unit (e.g. 資訊安全處、數位金融部) is meaningful alone.
+  return dept.length >= 5;
+}
+
 export function isCorroboratedPersonHit(hit: {
   nameHit: boolean;
   companyHit: boolean;
   deptHit: boolean;
+  department?: string;
   title: string;
   titleHit: boolean;
   cardDomainHit: boolean;
@@ -187,8 +206,14 @@ export function isCorroboratedPersonHit(hit: {
   companyIsGov: boolean;
 }): boolean {
   if (!hit.nameHit) return false;
-  if (hit.companyHit || hit.deptHit || hit.cardDomainHit) return true;
+  if (hit.companyHit || hit.cardDomainHit) return true;
   if (hit.govHost && hit.companyIsGov) return true;
   const title = hit.title.trim();
-  return hit.titleHit && title.length >= 3 && !GENERIC_TITLES.has(title);
+  const specificTitle =
+    hit.titleHit && title.length >= 3 && !GENERIC_TITLES.has(title);
+  if (specificTitle) return true;
+  if (!hit.deptHit) return false;
+  // A generic department alone (資訊部 etc.) does not identify
+  // the same person; it needs a title hit as a second signal.
+  return isSpecificDepartment(hit.department ?? "") || hit.titleHit;
 }

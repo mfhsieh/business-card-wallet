@@ -5,9 +5,10 @@ import {
   openSync,
   readFileSync,
   readSync,
+  realpathSync,
   statSync,
 } from "node:fs";
-import { join } from "node:path";
+import { isAbsolute, join, relative, sep } from "node:path";
 import { Database } from "bun:sqlite";
 import {
   definePrivilegedContracts,
@@ -65,6 +66,43 @@ export const privileged = definePrivilegedContracts({
 
 const MAX_PHOTO_BYTES = 12_000_000;
 
+export function isCardPhotoBlobKey(blobKey: string): boolean {
+  return (
+    /^cards\/[A-Za-z0-9][A-Za-z0-9._-]*\.(?:jpg|jpeg|png)$/.test(blobKey) &&
+    !blobKey.includes("..")
+  );
+}
+
+function isWithinDirectory(directory: string, candidate: string): boolean {
+  const rel = relative(directory, candidate);
+  return rel === "" || (!rel.startsWith(`..${sep}`) && rel !== ".." && !isAbsolute(rel));
+}
+
+/** Resolve an existing object file and require its real path to
+ * stay under <spaceDir>/blobs/objects. This rejects symlink
+ * escapes even if a blob key/index row was tampered with. */
+export function containedObjectPath(
+  spaceDir: string,
+  objectPath: string,
+): string {
+  const objectsDir = realpathSync(join(spaceDir, "blobs", "objects"));
+  const resolved = realpathSync(objectPath);
+  if (!isWithinDirectory(objectsDir, resolved) || !statSync(resolved).isFile()) {
+    throw new Error("找不到檔案。");
+  }
+  return resolved;
+}
+
+function containedBlobIndexPath(spaceDir: string): string {
+  const blobsDir = realpathSync(join(spaceDir, "blobs"));
+  const indexPath = realpathSync(join(blobsDir, "index.sqlite"));
+  if (!isWithinDirectory(blobsDir, indexPath) || !statSync(indexPath).isFile()) {
+    throw new Error("找不到檔案。");
+  }
+  return indexPath;
+}
+
+
 // Locate a blob's object file. Current blob storage shards object
 // bytes by SHA-256 of the logical key; legacy blobs live directly
 // under objects/<key>. Reading the object file directly avoids
@@ -85,11 +123,14 @@ function findObjectFile(
   ];
   for (const objectPath of directCandidates) {
     if (existsSync(objectPath)) {
-      return { objectPath, contentType: null };
+      return {
+        objectPath: containedObjectPath(spaceDir, objectPath),
+        contentType: null,
+      };
     }
   }
 
-  const indexPath = join(spaceDir, "blobs", "index.sqlite");
+  const indexPath = containedBlobIndexPath(spaceDir);
   const db = new Database(indexPath, { readonly: true });
   try {
     const row = db
@@ -108,7 +149,10 @@ function findObjectFile(
     if (!existsSync(objectPath)) {
       throw new Error("找不到檔案。");
     }
-    return { objectPath, contentType: row.content_type };
+    return {
+      objectPath: containedObjectPath(spaceDir, objectPath),
+      contentType: row.content_type,
+    };
   } finally {
     db.close();
   }
@@ -118,12 +162,7 @@ export const privilegedHandlers = definePrivilegedHandlers(privileged, {
   readCardPhotoBytes(args) {
     // Only this artifact's own card-photo keys are readable.
     // Reject anything that could escape the blob object directory.
-    if (
-      !/^cards\/[A-Za-z0-9][A-Za-z0-9._-]*\.(?:jpg|jpeg|png)$/.test(
-        args.blobKey,
-      ) ||
-      args.blobKey.includes("..")
-    ) {
+    if (!isCardPhotoBlobKey(args.blobKey)) {
       throw new Error("不支援的名片照片位置。");
     }
     let found: { objectPath: string; contentType: string | null };
@@ -160,7 +199,7 @@ export const privilegedHandlers = definePrivilegedHandlers(privileged, {
     // read-only (WAL sidecar), report none and cleanup is skipped
     // rather than failing the backup that just succeeded.
     try {
-      const indexPath = join(args.spaceDir, "blobs", "index.sqlite");
+      const indexPath = containedBlobIndexPath(args.spaceDir);
       const db = new Database(indexPath, { readonly: true });
       try {
         const rows = db

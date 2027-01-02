@@ -111,9 +111,34 @@ describe("isCorroboratedPersonHit", () => {
     companyIsGov: false,
   };
 
-  test("company/department/card-domain corroborate", () => {
+  test("company/card-domain corroborate; department needs specificity", () => {
     expect(isCorroboratedPersonHit({ ...base, companyHit: true })).toBe(true);
-    expect(isCorroboratedPersonHit({ ...base, deptHit: true })).toBe(true);
+    // Generic department names occur in countless organisations:
+    // alone they do not corroborate a same-name hit.
+    expect(
+      isCorroboratedPersonHit({
+        ...base,
+        deptHit: true,
+        department: "資訊部",
+      }),
+    ).toBe(false);
+    expect(isCorroboratedPersonHit({ ...base, deptHit: true })).toBe(false);
+    // A specific department, or generic department + title, does.
+    expect(
+      isCorroboratedPersonHit({
+        ...base,
+        deptHit: true,
+        department: "數位金融發展處",
+      }),
+    ).toBe(true);
+    expect(
+      isCorroboratedPersonHit({
+        ...base,
+        deptHit: true,
+        department: "資訊部",
+        titleHit: true,
+      }),
+    ).toBe(true);
     expect(isCorroboratedPersonHit({ ...base, cardDomainHit: true })).toBe(
       true,
     );

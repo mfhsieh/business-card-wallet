@@ -10,7 +10,7 @@ import {
   monthlyBackupPeriodSatisfied,
   selectBackupVolumesToDelete,
 } from "../server/src/monthlyBackup";
-import { writeZipBytes } from "../server/src/zipWriter";
+import { createStoredZip } from "../server/src/zipWriter";
 import { fillDistrictFromSameAddress, splitName } from "../server/src/deriveCard";
 import {
   fillPostalCodeFromCityDistrict,
@@ -187,12 +187,12 @@ describe("code review fixes", () => {
     expect(toDelete.map((r) => r.monthKey)).toEqual(["2026-09"]);
   });
 
-  test("writeZipBytes rejects traversal and absolute entry names", () => {
+  test("createStoredZip rejects traversal and absolute entry names", () => {
     expect(() =>
-      writeZipBytes([{ name: "../evil.txt", data: new Uint8Array([1]) }]),
+      createStoredZip([{ name: "../evil.txt", data: new Uint8Array([1]) }], new Date()),
     ).toThrow();
     expect(() =>
-      writeZipBytes([{ name: "/abs.txt", data: new Uint8Array([1]) }]),
+      createStoredZip([{ name: "/abs.txt", data: new Uint8Array([1]) }], new Date()),
     ).toThrow();
   });
 
