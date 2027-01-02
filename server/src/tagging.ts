@@ -73,14 +73,15 @@ export function planTagAssignments(
   const updates: { id: number; category: string }[] = [];
   const finalTags = new Map<number, string[]>();
   for (const row of rows) {
+    const added = additions.get(row.id);
     const merged = joinTags([
       ...parseTags(normalizeTaiChar(row.category)),
-      ...(additions.get(row.id) ?? []).flatMap((t) =>
+      ...(added ?? []).flatMap((t) =>
         parseTags(normalizeTaiChar(t)),
       ),
     ]);
     finalTags.set(row.id, parseTags(merged));
-    if (merged !== normalizeTaiChar(row.category)) {
+    if (added && added.length > 0 && merged !== normalizeTaiChar(row.category)) {
       updates.push({ id: row.id, category: merged });
     }
   }

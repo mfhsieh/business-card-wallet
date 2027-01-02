@@ -2,7 +2,8 @@
 // 2027-01-02 code review 殘餘項漸進拆分：純函式抽出後可
 // 單元測試，actions 只留 handler 流程）。
 import type { CardFields } from "./cardSchema";
-import { phoneIdentityKey } from "./normalize";
+import { normalizeTaiChar, phoneIdentityKey } from "./normalize";
+import { joinTags, parseTags } from "./tags";
 
 // Identity normalisation: whitespace/hyphens out, case folded,
 // full-width folded to half-width (NFKC), and 臺/台 unified —
@@ -112,14 +113,16 @@ function contactKeys(
   entries: readonly { type: string; value: string; ext?: string }[],
   phoneLike: boolean,
 ): Set<string> {
-  return new Set(
-    entries
-      .filter((entry) => entry.value.trim())
-      .map(
-        (entry) =>
-          `${entry.type}:${phoneLike ? phoneIdentityKey(entry.value) : normContact(entry.value)}:${norm(entry.ext ?? "")}`,
-      ),
-  );
+  const keys = new Set<string>();
+  for (const entry of entries) {
+    if (!entry.value.trim()) continue;
+    const normalized = phoneLike
+      ? phoneIdentityKey(entry.value)
+      : normContact(entry.value);
+    if (!normalized) continue;
+    keys.add(`${entry.type}:${normalized}:${norm(entry.ext ?? "")}`);
+  }
+  return keys;
 }
 
 function contactsCompatible(
@@ -152,12 +155,14 @@ function hasStrongContactAnchor(a: CardFields, b: CardFields): boolean {
       new Set(
         a.phones
           .filter((entry) => entry.type === "cell")
-          .map((entry) => phoneIdentityKey(entry.value)),
+          .map((entry) => phoneIdentityKey(entry.value))
+          .filter(Boolean),
       ),
       new Set(
         b.phones
           .filter((entry) => entry.type === "cell")
-          .map((entry) => phoneIdentityKey(entry.value)),
+          .map((entry) => phoneIdentityKey(entry.value))
+          .filter(Boolean),
       ),
     )
   );
@@ -293,14 +298,14 @@ export function mergeMissingCardFields(
   merged.emails = emails;
   merged.urls = urls;
 
-  const tags = [
-    ...new Set([
-      ...existing.category.split(/[、,，]/).map((tag) => tag.trim()),
-      ...incoming.category.split(/[、,，]/).map((tag) => tag.trim()),
-    ].filter(Boolean)),
-  ];
-  const category = tags.join("、");
-  if (category !== existing.category) {
+  const existingCategory = joinTags(
+    parseTags(normalizeTaiChar(existing.category)),
+  );
+  const category = joinTags([
+    ...parseTags(normalizeTaiChar(existing.category)),
+    ...parseTags(normalizeTaiChar(incoming.category)),
+  ]);
+  if (category !== existingCategory) {
     merged.category = category;
     filledFields.push("category");
   }

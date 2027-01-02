@@ -394,15 +394,20 @@ export function warpQuadRgba(
 // colour mean and the worst local block mean must be tiny.
 // The block check (2027-01-02 review H1) prevents a small
 // logo/number/colour patch from being averaged away by an
-// otherwise identical card. Thumbnails are 400px box averages;
-// blocks are 20×20 thumbnail pixels.
+// otherwise identical card. Thumbnails are 400px long-edge box
+// averages; blocks are 20×20 thumbnail pixels.
 
 function colorThumbRgba(image: RgbaImage): {
   rgb: Uint8Array;
+  w: number;
   h: number;
 } {
-  const w = FRAMING_THUMB_WIDTH;
-  const h = Math.max(1, Math.round((image.height * w) / image.width));
+  // Bound the long edge to FRAMING_THUMB_WIDTH so extreme vertical strips
+  // (e.g. 8×8000) cannot allocate hundreds of megabytes.
+  const longEdge = Math.max(image.width, image.height);
+  const scale = FRAMING_THUMB_WIDTH / longEdge;
+  const w = Math.max(1, Math.round(image.width * scale));
+  const h = Math.max(1, Math.round(image.height * scale));
   const rgb = new Uint8Array(w * h * 3);
   for (let ty = 0; ty < h; ty++) {
     const y0 = Math.floor((ty * image.height) / h);
@@ -430,7 +435,7 @@ function colorThumbRgba(image: RgbaImage): {
       rgb[out + 2] = Math.round(b / divisor);
     }
   }
-  return { rgb, h };
+  return { rgb, w, h };
 }
 
 export type FramingMetrics = {
@@ -448,21 +453,23 @@ export function framingMetricsRgba(
   if (Math.abs(a.width / a.height - b.width / b.height) > 0.03) return null;
   const ta = colorThumbRgba(a);
   const tb = colorThumbRgba(b);
-  if (Math.abs(ta.h - tb.h) > 4) return null;
+  if (Math.abs(ta.w - tb.w) > 4 || Math.abs(ta.h - tb.h) > 4) return null;
+  const cols = Math.min(ta.w, tb.w);
   const rows = Math.min(ta.h, tb.h);
-  const blockCols = Math.ceil(FRAMING_THUMB_WIDTH / FRAMING_BLOCK_SIZE);
+  const blockCols = Math.ceil(cols / FRAMING_BLOCK_SIZE);
   const blockRows = Math.ceil(rows / FRAMING_BLOCK_SIZE);
   const blockSums = new Float64Array(blockCols * blockRows);
   const blockCounts = new Uint32Array(blockCols * blockRows);
   let sum = 0;
   for (let y = 0; y < rows; y++) {
     const blockRow = Math.floor(y / FRAMING_BLOCK_SIZE);
-    for (let x = 0; x < FRAMING_THUMB_WIDTH; x++) {
-      const idx = (y * FRAMING_THUMB_WIDTH + x) * 3;
+    for (let x = 0; x < cols; x++) {
+      const idxA = (y * ta.w + x) * 3;
+      const idxB = (y * tb.w + x) * 3;
       const diff =
-        (Math.abs((ta.rgb[idx] ?? 0) - (tb.rgb[idx] ?? 0)) +
-          Math.abs((ta.rgb[idx + 1] ?? 0) - (tb.rgb[idx + 1] ?? 0)) +
-          Math.abs((ta.rgb[idx + 2] ?? 0) - (tb.rgb[idx + 2] ?? 0))) /
+        (Math.abs((ta.rgb[idxA] ?? 0) - (tb.rgb[idxB] ?? 0)) +
+          Math.abs((ta.rgb[idxA + 1] ?? 0) - (tb.rgb[idxB + 1] ?? 0)) +
+          Math.abs((ta.rgb[idxA + 2] ?? 0) - (tb.rgb[idxB + 2] ?? 0))) /
         3;
       sum += diff;
       const block =
@@ -478,25 +485,19 @@ export function framingMetricsRgba(
       blockMax = Math.max(blockMax, (blockSums[i] ?? 0) / count);
     }
   }
-  return { mean: sum / (rows * FRAMING_THUMB_WIDTH), blockMax };
-}
-
-/** Mean colour difference, retained for callers that only need
- * the whole-image figure; slimming decisions use the metrics. */
-export function framingDiffRgba(a: RgbaImage, b: RgbaImage): number | null {
-  return framingMetricsRgba(a, b)?.mean ?? null;
+  return { mean: sum / (rows * cols), blockMax };
 }
 
 export function sameFramingRgba(
   a: RgbaImage,
   b: RgbaImage,
   threshold = FRAMING_MEAN_THRESHOLD,
+  blockThreshold = FRAMING_BLOCK_THRESHOLD,
 ): boolean {
   const metrics = framingMetricsRgba(a, b);
   return (
     metrics !== null &&
     metrics.mean <= threshold &&
-    metrics.blockMax <=
-      Math.max(FRAMING_BLOCK_THRESHOLD, threshold * 3)
+    metrics.blockMax <= blockThreshold
   );
 }

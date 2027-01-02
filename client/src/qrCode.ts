@@ -470,7 +470,6 @@ export function encodeQrUtf8(
     placeData(options.mask);
     drawFormatBits(options.mask);
   } else {
-    let bestMask = 0;
     let bestScore = Infinity;
     let bestModules: boolean[][] | null = null;
     for (let mask = 0; mask < 8; mask++) {
@@ -479,11 +478,9 @@ export function encodeQrUtf8(
       const score = penaltyScore(modules);
       if (score < bestScore) {
         bestScore = score;
-        bestMask = mask;
         bestModules = modules.map((row) => [...row]);
       }
     }
-    void bestMask;
     if (bestModules) {
       for (let y = 0; y < size; y++) {
         const source = bestModules[y];

@@ -4,9 +4,9 @@
 // 圖示直接採用 pdf-watermark-remover 頁底原文 SVG——
 // viewBox（GitHub 0 0 24 24、CC 四圖示 0 0 30 30）、
 // fill="currentColor" 與 path 的 d 屬性逐字照錄，不改寫、
-// 不簡化。顏色由 currentColor 繼承（GitHub 隨連結文字色、
-// 圖示顏色改用本專案銅色系統一視覺（2026-12-28 使用者「icon 可以用本專案的色系」）：GitHub 圖示隨 --accent（淺色銅、深色鮭橘銅），CC 四圖示因徽章白底深淺模式皆然，固定淺色銅 #b4552d，兩種模式在白底上皆可辨識）。僅裝飾，名稱由旁邊文字與
-// 連結 aria-label 表達。
+// 不簡化。顏色由 currentColor 繼承，採用本專案銅色系統一視覺：
+// GitHub 圖示隨 --accent，CC 四圖示隨 --cc-badge-text（深淺模式皆具對比）。
+// 僅裝飾，名稱由旁邊文字與連結 aria-label 表達。
 export function GithubIcon() {
   return (
     <svg

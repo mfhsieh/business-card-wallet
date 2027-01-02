@@ -35,10 +35,6 @@ export function normalizeWebUrl(value: string): string {
   }
 }
 
-export function isSafeWebUrl(value: string): boolean {
-  return normalizeWebUrl(value) !== "";
-}
-
 /** A single plausible mailbox address for mailto/vCard use.
  * This intentionally rejects display-name forms, lists and
  * header/query injection characters. */
@@ -53,7 +49,9 @@ export function normalizeEmailAddress(value: string): string {
     return "";
   }
   const at = address.lastIndexOf("@");
-  if (at <= 0 || at === address.length - 1) return "";
+  if (at <= 0 || at === address.length - 1 || address.indexOf("@") !== at) {
+    return "";
+  }
   const local = address.slice(0, at);
   const domain = address.slice(at + 1);
   if (

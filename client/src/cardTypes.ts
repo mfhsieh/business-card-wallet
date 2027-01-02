@@ -1,5 +1,11 @@
 // 名片型別、表單欄位定義與分類常數（原 App.tsx 拆分，行為不變）。
 import type { api, ApiResponse } from "./api";
+import {
+  BACKGROUND_LIMIT,
+  EMAIL_BODY_LIMIT,
+  EMAIL_SUBJECT_LIMIT,
+  NOTES_LIMIT,
+} from "../../server/src/cardLimits";
 import { TAG_PRESETS } from "../../server/src/tags";
 
 export { mergeTags, parseTags, splitFilterTags, toggleTag } from "../../server/src/tags";
@@ -78,7 +84,7 @@ export const CATEGORY_PRESETS: readonly string[] = TAG_PRESETS;
 // stay first and untouched, only lines not already present (compared
 // ignoring whitespace and full/half-width colons) are appended, so
 // re-recognizing never duplicates or overwrites the user's notes.
-// Capped at the server's 2000-char notes limit, whole lines only.
+// Capped at the server's NOTES_LIMIT, whole lines only.
 export function mergeExtraInfoIntoNotes(existing: string, extraInfo: string): string {
   const normalize = (line: string) =>
     line.trim().replace(/\s+/g, "").replace(/：/g, ":").toLowerCase();
@@ -96,7 +102,7 @@ export function mergeExtraInfoIntoNotes(existing: string, extraInfo: string): st
   let merged = existing.trimEnd();
   for (const line of additions) {
     const next = merged ? `${merged}\n${line}` : line;
-    if (next.length > 2000) break;
+    if (next.length > NOTES_LIMIT) break;
     merged = next;
   }
   return merged;
@@ -215,11 +221,11 @@ export function overLimitFieldLabels(
   ) {
     over.push("Email／網站");
   }
-  if (fields.notes.length > 20_000) over.push("備註");
-  if (fields.background.length > 50_000) over.push("背景資訊");
+  if (fields.notes.length > NOTES_LIMIT) over.push("備註");
+  if (fields.background.length > BACKGROUND_LIMIT) over.push("背景資訊");
   if (options.includeDraft !== false) {
-    if (fields.emailSubject.length > 1_000) over.push("信件主旨");
-    if (fields.emailBody.length > 50_000) over.push("信件內文");
+    if (fields.emailSubject.length > EMAIL_SUBJECT_LIMIT) over.push("信件主旨");
+    if (fields.emailBody.length > EMAIL_BODY_LIMIT) over.push("信件內文");
   }
   return over;
 }

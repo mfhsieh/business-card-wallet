@@ -21,9 +21,12 @@ import {
 
 function colorThumb(
   canvas: HTMLCanvasElement,
-): { rgb: Uint8Array; h: number } | null {
-  const w = FRAMING_THUMB_WIDTH;
-  const h = Math.max(1, Math.round((canvas.height * w) / canvas.width));
+): { rgb: Uint8Array; w: number; h: number } | null {
+  const longEdge = Math.max(canvas.width, canvas.height);
+  if (longEdge < 1) return null;
+  const scale = FRAMING_THUMB_WIDTH / longEdge;
+  const w = Math.max(1, Math.round(canvas.width * scale));
+  const h = Math.max(1, Math.round(canvas.height * scale));
   const probe = document.createElement("canvas");
   probe.width = w;
   probe.height = h;
@@ -37,7 +40,7 @@ function colorThumb(
     rgb[i * 3 + 1] = data[i * 4 + 1] ?? 0;
     rgb[i * 3 + 2] = data[i * 4 + 2] ?? 0;
   }
-  return { rgb, h };
+  return { rgb, w, h };
 }
 
 /** Colour framing metrics shared in spirit with the server:
@@ -50,20 +53,24 @@ export function framingMetrics(
   if (Math.abs(a.width / a.height - b.width / b.height) > 0.03) return null;
   const ta = colorThumb(a);
   const tb = colorThumb(b);
-  if (!ta || !tb || Math.abs(ta.h - tb.h) > 4) return null;
+  if (!ta || !tb || Math.abs(ta.w - tb.w) > 4 || Math.abs(ta.h - tb.h) > 4) {
+    return null;
+  }
+  const cols = Math.min(ta.w, tb.w);
   const rows = Math.min(ta.h, tb.h);
-  const blockCols = Math.ceil(FRAMING_THUMB_WIDTH / FRAMING_BLOCK_SIZE);
+  const blockCols = Math.ceil(cols / FRAMING_BLOCK_SIZE);
   const blockRows = Math.ceil(rows / FRAMING_BLOCK_SIZE);
   const blockSums = new Float64Array(blockCols * blockRows);
   const blockCounts = new Uint32Array(blockCols * blockRows);
   let sum = 0;
   for (let y = 0; y < rows; y++) {
-    for (let x = 0; x < FRAMING_THUMB_WIDTH; x++) {
-      const idx = (y * FRAMING_THUMB_WIDTH + x) * 3;
+    for (let x = 0; x < cols; x++) {
+      const idxA = (y * ta.w + x) * 3;
+      const idxB = (y * tb.w + x) * 3;
       const diff =
-        (Math.abs((ta.rgb[idx] ?? 0) - (tb.rgb[idx] ?? 0)) +
-          Math.abs((ta.rgb[idx + 1] ?? 0) - (tb.rgb[idx + 1] ?? 0)) +
-          Math.abs((ta.rgb[idx + 2] ?? 0) - (tb.rgb[idx + 2] ?? 0))) /
+        (Math.abs((ta.rgb[idxA] ?? 0) - (tb.rgb[idxB] ?? 0)) +
+          Math.abs((ta.rgb[idxA + 1] ?? 0) - (tb.rgb[idxB + 1] ?? 0)) +
+          Math.abs((ta.rgb[idxA + 2] ?? 0) - (tb.rgb[idxB + 2] ?? 0))) /
         3;
       sum += diff;
       const block =
@@ -78,7 +85,7 @@ export function framingMetrics(
     const count = blockCounts[i] ?? 0;
     if (count > 0) blockMax = Math.max(blockMax, (blockSums[i] ?? 0) / count);
   }
-  return { mean: sum / (rows * FRAMING_THUMB_WIDTH), blockMax };
+  return { mean: sum / (rows * cols), blockMax };
 }
 
 export function sameFraming(a: HTMLCanvasElement, b: HTMLCanvasElement): boolean {
@@ -250,18 +257,18 @@ export async function prepareImportImages(
       const base64 =
         kind === "image" ? payload.imageBase64 : payload.originalImageBase64;
       if (!base64) continue;
-      const header = photoHeaderDimensions(
-        base64ToUint8Array(base64.slice(0, 349_992)),
-      );
-      if (
-        !header ||
-        (header.width * header.height <= 25_000_000 &&
-          header.width <= 8_000 &&
-          header.height <= 8_000)
-      ) {
-        continue;
-      }
       try {
+        const header = photoHeaderDimensions(
+          base64ToUint8Array(base64.slice(0, 349_992)),
+        );
+        if (
+          !header ||
+          (header.width * header.height <= 25_000_000 &&
+            header.width <= 8_000 &&
+            header.height <= 8_000)
+        ) {
+          continue;
+        }
         const mime =
           kind === "image"
             ? (payload.imageMimeType ?? "image/jpeg")

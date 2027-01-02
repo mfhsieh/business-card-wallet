@@ -4,8 +4,8 @@
 // (CompressionStream/Blob only for deflate), importable from
 // client and server: buildZipParts returns header/name/stored
 // parts without copying photo bytes (client wraps them in a
-// Blob); writeZipBytes concatenates for the server, releasing
-// each entry's bytes as it copies (memory peak).
+// Blob); createBackupZip/createStoredZip concatenate for the
+// server, releasing each entry's bytes as it copies (memory peak).
 
 export type ZipEntryInput = {
   name: string;
@@ -117,10 +117,9 @@ export function assertBackupWithinImportLimits(
   }
 }
 
-export function prepareZipEntries(
+function validateZipEntries(
   entries: ZipEntryInput[],
-  deflated: Map<string, Uint8Array>,
-): PreparedZipEntry[] {
+): Map<string, Uint8Array> {
   assertBackupWithinImportLimits(entries);
   if (entries.length > 0xffff) {
     throw new Error("名片數量過多，無法打包成單一備份檔案。");
@@ -151,6 +150,15 @@ export function prepareZipEntries(
       throw new Error("備份檔案過大，無法打包。");
     }
   }
+  return encodedNames;
+}
+
+export function prepareZipEntries(
+  entries: ZipEntryInput[],
+  deflated: Map<string, Uint8Array>,
+  prevalidatedNames?: Map<string, Uint8Array>,
+): PreparedZipEntry[] {
+  const encodedNames = prevalidatedNames ?? validateZipEntries(entries);
   return entries.map((entry) => {
     const compressed = deflated.get(entry.name);
     const useDeflate =
@@ -275,13 +283,15 @@ export async function createBackupZip(
   entries: ZipEntryInput[],
   now: Date = new Date(),
 ): Promise<Uint8Array> {
+  // Validate limits and entry names before spending CPU/memory on deflate.
+  const encodedNames = validateZipEntries(entries);
   const deflated = new Map<string, Uint8Array>();
   for (const entry of entries) {
     if (!entry.compress) continue;
     const compressed = await deflateRaw(entry.data);
     if (compressed) deflated.set(entry.name, compressed);
   }
-  const prepared = prepareZipEntries(entries, deflated);
+  const prepared = prepareZipEntries(entries, deflated, encodedNames);
   consumeEntries(entries);
   return writeZipEntries(prepared, now);
 }
@@ -341,11 +351,4 @@ export function buildZipParts(
   ev.setUint32(12, centralSize, true);
   ev.setUint32(16, offset, true);
   return [...parts, ...central, end];
-}
-
-export function writeZipBytes(
-  encoded: PreparedZipEntry[],
-  now: Date,
-): Uint8Array {
-  return writeZipEntries(encoded, now);
 }

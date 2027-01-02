@@ -299,8 +299,6 @@ export function importCardLabel(raw: unknown, fields?: CardFields): string {
 
 
 export const IMPORT_BATCH_MAX_PAYLOAD_BYTES = 24_000_000;
-// Back-compat alias (the cap is bytes now, see below).
-export const IMPORT_BATCH_MAX_PAYLOAD_CHARS = IMPORT_BATCH_MAX_PAYLOAD_BYTES;
 export const IMPORT_BATCH_TIME_BUDGET_MS = 90_000;
 
 // UTF-8 byte length without allocating an encoded copy

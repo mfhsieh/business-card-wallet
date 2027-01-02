@@ -36,6 +36,8 @@ import { CardThumb } from "./CardThumb";
 import { DetailPhoto } from "./DetailPhoto";
 import { matchingDetailThumb, type DetailThumbPair } from "./detailPhotoLogic";
 import { DialogShell } from "./DialogShell";
+import { nextTrapFocusIndex } from "./focusTrap";
+import { isTopOverlay, overlayDepth, pushOverlay } from "./overlayStack";
 import { CropEditor } from "./CropEditor";
 import { CardForm, inputClass, labelClass, panelClass } from "./CardForm";
 import { CcBadgeIcon, GithubIcon } from "./LicenseIcons";
@@ -3251,6 +3253,22 @@ export function App() {
     reportImportAggregate(aggregate);
   }
 
+  const remove = useMutation({
+    mutationFn: (id: number) => api.deleteCard({ id }),
+    onSuccess: (_data, id) => {
+      logNav("delete-complete", `card=${id} ${navSnap()}`);
+      untrackResearch(id);
+      invalidateBackup();
+      invalidate();
+      if (cardIdRef.current === id) {
+        resetForm();
+        setView("list");
+      }
+      setNotice("名片已刪除。");
+    },
+    onError: fail("刪除失敗，請再試一次。"),
+  });
+
   // 關頁攔截（2026-12-28 剩餘 P2）：連拍佇列（含失敗待重試
   // 的照片，只存在頁面記憶體）、匯入補照片、備份打包、儲存／
   // 辨識進行中，或手動新增／詳情有未儲存內容時，關閉或重新
@@ -3269,6 +3287,7 @@ export function App() {
     importBusy ||
     photoWorkBusy ||
     draft.isPending ||
+    remove.isPending ||
     scanQueueActiveCount(scanQueue) > 0 ||
     scanQueueCounts(scanQueue).failed > 0 ||
     backupPhase === "packing" ||
@@ -3288,22 +3307,6 @@ export function App() {
     window.addEventListener("beforeunload", onBeforeUnload);
     return () => window.removeEventListener("beforeunload", onBeforeUnload);
   }, [workInProgress]);
-
-  const remove = useMutation({
-    mutationFn: (id: number) => api.deleteCard({ id }),
-    onSuccess: (_data, id) => {
-      logNav("delete-complete", `card=${id} ${navSnap()}`);
-      untrackResearch(id);
-      invalidateBackup();
-      invalidate();
-      if (cardIdRef.current === id) {
-        resetForm();
-        setView("list");
-      }
-      setNotice("名片已刪除。");
-    },
-    onError: fail("刪除失敗，請再試一次。"),
-  });
 
   function resetForm() {
     logNav("reset-form", navSnap());
@@ -5427,32 +5430,48 @@ export function App() {
   // panel appears only on mobile when sharing really failed, or on
   // iOS without file sharing; its 「分享檔案」 button shows only when
   // canShare accepts the file on a mobile device.
+  // Track the active delivery ObjectURL outside React state updaters so
+  // StrictMode double-invocation never leaks a 256 MB backup Blob URL.
+  const deliveryUrlRef = useRef<string | null>(null);
+  useEffect(() => {
+    return () => {
+      if (deliveryUrlRef.current) {
+        URL.revokeObjectURL(deliveryUrlRef.current);
+        deliveryUrlRef.current = null;
+      }
+    };
+  }, []);
+
   function showDeliveryPanel(
     filename: string,
     blob: Blob,
     message: string,
     shareTypes: string[] = [],
   ) {
-    setDelivery((prev) => {
-      if (prev) URL.revokeObjectURL(prev.url);
-      return {
-        filename,
-        blob,
-        url: URL.createObjectURL(blob),
-        canShare:
-          isMobileDevice() &&
-          canShareFile(pickShareFile(filename, blob, shareTypes)),
-        shareTypes,
-      };
+    if (deliveryUrlRef.current) {
+      URL.revokeObjectURL(deliveryUrlRef.current);
+    }
+    const url = URL.createObjectURL(blob);
+    deliveryUrlRef.current = url;
+    const canShare =
+      isMobileDevice() &&
+      canShareFile(pickShareFile(filename, blob, shareTypes));
+    setDelivery({
+      filename,
+      blob,
+      url,
+      canShare,
+      shareTypes,
     });
     setNotice(message, NOTICE_LONG_MS);
   }
 
   function closeDelivery() {
-    setDelivery((prev) => {
-      if (prev) URL.revokeObjectURL(prev.url);
-      return null;
-    });
+    if (deliveryUrlRef.current) {
+      URL.revokeObjectURL(deliveryUrlRef.current);
+      deliveryUrlRef.current = null;
+    }
+    setDelivery(null);
   }
 
   // Outcome lets multi-volume backup delivery advance only when
@@ -5589,8 +5608,14 @@ export function App() {
     }
   }
 
+  const lightboxSrcRef = useRef<string | null>(lightboxSrc);
+  lightboxSrcRef.current = lightboxSrc;
+
   useEffect(() => {
-    if (!lightboxSrc) return;
+    if (!lightboxSrc) {
+      lightboxPhotoRef.current = null;
+      return;
+    }
     if (lightboxPhotoRef.current?.src === lightboxSrc) return;
     const src = lightboxSrc;
     lightboxPhotoRef.current = { src, blob: fetchLightboxPhotoBlob(src) };
@@ -5604,12 +5629,19 @@ export function App() {
       const cached = lightboxPhotoRef.current;
       let blob =
         cached?.src === src ? await cached.blob : null;
+      if (lightboxSrcRef.current !== src) return;
       if (!blob) {
         // 預抓失敗（或尚未預抓）：點擊當下再抓一次，並更新
         // 快取供下次點擊同步分享。
         const retry = fetchLightboxPhotoBlob(src);
         lightboxPhotoRef.current = { src, blob: retry };
         blob = await retry;
+        if (lightboxSrcRef.current !== src) {
+          if (lightboxPhotoRef.current?.blob === retry) {
+            lightboxPhotoRef.current = null;
+          }
+          return;
+        }
       }
       if (!blob) {
         setNotice("圖片載入失敗，未分享，請確認網路後再試一次。", NOTICE_ERROR_MS);
@@ -6152,13 +6184,17 @@ export function App() {
     const parser = new BackupJsonStreamParser();
     const reader = file.stream().getReader();
     const decoder = new TextDecoder();
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      parser.feed(decoder.decode(value, { stream: true }));
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        parser.feed(decoder.decode(value, { stream: true }));
+      }
+      parser.feed(decoder.decode());
+      return parser.finish();
+    } finally {
+      await reader.cancel().catch(() => undefined);
     }
-    parser.feed(decoder.decode());
-    return parser.finish();
   }
 
   // Zip path: index + data.json up front (every photo reference
@@ -9891,45 +9927,14 @@ export function App() {
         )}
 
         {delivery && (
-          // z-[60] 高於燈箱（z-50，同上）：燈箱內分享失敗時
-          // 這個面板是唯一的重試入口，被蓋住就等於沒反應。
-          <div
-            role="dialog"
-            aria-label="檔案儲存"
-            className="fixed inset-x-4 bottom-toast-offset z-[60] mx-auto max-w-xl rounded-2xl border border-[var(--panel-accent)]/40 bg-[var(--panel-bg)] px-5 py-4 text-[var(--panel-text)] shadow-[0_14px_34px_rgba(35,32,22,0.40)]"
-          >
-            <p className="break-all text-base font-bold">{delivery.filename}</p>
-            <p className="mt-1 text-sm text-[var(--panel-dim)]">
-              {delivery.canShare
-                ? "選擇儲存位置，例如「儲存到檔案」存進「檔案」App。"
-                : "點「下載檔案」將檔案存到這台裝置。"}
-            </p>
-            <div className="mt-3 flex flex-wrap gap-2">
-              {delivery.canShare && (
-                <button
-                  type="button"
-                  onClick={() => void shareDelivery()}
-                  className="inline-flex items-center gap-2 rounded-2xl border border-transparent bg-[var(--panel-accent)] px-5 py-2.5 text-base font-black text-[var(--on-panel-accent)]"
-                >
-                  <Share2 size={18} /> 分享檔案
-                </button>
-              )}
-              <a
-                href={delivery.url}
-                download={delivery.filename}
-                className="inline-flex items-center gap-2 rounded-2xl border border-[var(--panel-dim)]/50 px-5 py-2.5 text-base font-bold text-[var(--panel-text)]"
-              >
-                <Download size={18} /> 下載檔案
-              </a>
-              <button
-                type="button"
-                onClick={closeDelivery}
-                className="inline-flex items-center gap-2 rounded-2xl border border-transparent px-5 py-2.5 text-base font-bold text-[var(--panel-dim)]"
-              >
-                關閉
-              </button>
-            </div>
-          </div>
+          <DeliveryDialog
+            filename={delivery.filename}
+            url={delivery.url}
+            canShare={delivery.canShare}
+            aboveLightbox={lightboxSrc !== null}
+            onShare={() => void shareDelivery()}
+            onClose={closeDelivery}
+          />
         )}
 
         {/* 底部固定區（一致性原則）：三大功能顯示圖示列，
@@ -9986,6 +9991,124 @@ export function App() {
             )}
           </div>
         )}
+      </div>
+    </div>
+  );
+}
+
+function DeliveryDialog({
+  filename,
+  url,
+  canShare,
+  aboveLightbox,
+  onShare,
+  onClose,
+}: {
+  filename: string;
+  url: string;
+  canShare: boolean;
+  aboveLightbox: boolean;
+  onShare: () => void;
+  onClose: () => void;
+}) {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
+  useEffect(() => {
+    const overlayId = Symbol("delivery");
+    const popOverlay = pushOverlay(overlayId);
+    const previouslyFocused =
+      document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
+    const container = containerRef.current;
+    const focusables = () =>
+      container
+        ? Array.from(
+            container.querySelectorAll<HTMLElement>(
+              'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+            ),
+          )
+        : [];
+    const initial = focusables()[0] ?? container;
+    initial?.focus();
+
+    const onKey = (e: KeyboardEvent) => {
+      if (!isTopOverlay(overlayId)) return;
+      if (e.key === "Escape") {
+        onCloseRef.current();
+        return;
+      }
+      if (e.key === "Tab" && overlayDepth() > 1) {
+        const items = focusables();
+        if (items.length === 0) {
+          e.preventDefault();
+          container?.focus();
+          return;
+        }
+        const current = document.activeElement as HTMLElement | null;
+        const nextIdx = nextTrapFocusIndex(
+          items.length,
+          current ? items.indexOf(current) : -1,
+          e.shiftKey,
+        );
+        if (nextIdx >= 0) {
+          e.preventDefault();
+          items[nextIdx]?.focus();
+        }
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => {
+      popOverlay();
+      window.removeEventListener("keydown", onKey);
+      if (previouslyFocused?.isConnected) {
+        previouslyFocused.focus();
+      }
+    };
+  }, []);
+
+  return (
+    // 燈箱開啟時 z-[60] 高於燈箱（z-50）；一般頁面 z-[35] 低於
+    // DialogShell（z-40），避免開啟模態對話框時被已設 inert 的底條壓住。
+    <div
+      ref={containerRef}
+      role="dialog"
+      aria-label="檔案儲存"
+      tabIndex={-1}
+      className={`fixed inset-x-4 bottom-toast-offset ${aboveLightbox ? "z-[60]" : "z-[35]"} mx-auto max-w-xl rounded-2xl border border-[var(--panel-accent)]/40 bg-[var(--panel-bg)] px-5 py-4 text-[var(--panel-text)] shadow-[0_14px_34px_rgba(35,32,22,0.40)] outline-none`}
+    >
+      <p className="break-all text-base font-bold">{filename}</p>
+      <p className="mt-1 text-sm text-[var(--panel-dim)]">
+        {canShare
+          ? "選擇儲存位置，例如「儲存到檔案」存進「檔案」App。"
+          : "點「下載檔案」將檔案存到這台裝置。"}
+      </p>
+      <div className="mt-3 flex flex-wrap gap-2">
+        {canShare && (
+          <button
+            type="button"
+            onClick={onShare}
+            className="inline-flex items-center gap-2 rounded-2xl border border-transparent bg-[var(--panel-accent)] px-5 py-2.5 text-base font-black text-[var(--on-panel-accent)]"
+          >
+            <Share2 size={18} /> 分享檔案
+          </button>
+        )}
+        <a
+          href={url}
+          download={filename}
+          className="inline-flex items-center gap-2 rounded-2xl border border-[var(--panel-dim)]/50 px-5 py-2.5 text-base font-bold text-[var(--panel-text)]"
+        >
+          <Download size={18} /> 下載檔案
+        </a>
+        <button
+          type="button"
+          onClick={onClose}
+          className="inline-flex items-center gap-2 rounded-2xl border border-transparent px-5 py-2.5 text-base font-bold text-[var(--panel-dim)]"
+        >
+          關閉
+        </button>
       </div>
     </div>
   );

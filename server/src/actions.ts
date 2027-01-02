@@ -29,7 +29,7 @@ import {
   phoneIdentityKey,
   toStoredPhoneNumber,
 } from "./normalize";
-import { assertOwner, BACKGROUND_LIMIT, EMAIL_SUBJECT_LIMIT, EMAIL_BODY_LIMIT, NOTES_LIMIT, phoneEntry, contactEntry, cardFields, type CardFields, sourceSchema, cropQuadSchema, cardOut, type CardRow, parseJsonArray, parseStoredSources, safeJson } from "./cardSchema";
+import { assertOwner, BACKGROUND_LIMIT, EMAIL_SUBJECT_LIMIT, EMAIL_BODY_LIMIT, NOTES_LIMIT, storedPhoneEntry, contactEntry, cardFields, type CardFields, sourceSchema, cropQuadSchema, cardOut, type CardRow, parseJsonArray, parseStoredSources, safeJson } from "./cardSchema";
 import { toCardOut, deriveStoredCard, deriveEnglishNameParts, englishNameOf, deriveCardFields, composeAddress, fillDistrictFromSameAddress, toRowValues, base64ToBytes } from "./deriveCard";
 import { recognizeSchema, recognizeCardImage } from "./recognize";
 import { type RecheckDiff, storedCardFields, compareCardFields } from "./recheckCompare";
@@ -388,7 +388,10 @@ export const Actions = {
         page = await fetchSummaryCardsByIds(ctx, loaded.pageIds);
         // 只篩標籤（無關鍵字）時 loadFilteredPage 不回填
         // 索引；本頁摘要要帶索引文字，補齊本頁舊列。
-        await ensureSearchIndex(ctx, page);
+        // 若 loadFilteredPage 剛觸發回填熔斷，本次不再重試 DB 寫入。
+        await ensureSearchIndex(ctx, page, {
+          persist: !loaded.indexPersistFailed,
+        });
       }
       const cards = await Promise.all(
           page.map(async (r) => {
@@ -401,7 +404,7 @@ export const Actions = {
             // mobile + phone both list (0800/0809 as 客服專線）.
             const typedPhones = parseJsonArray(
               r.phones,
-              z.array(phoneEntry),
+              z.array(storedPhoneEntry),
             ).filter((p) => p.value.trim());
             const phones = (
               typedPhones.length > 0
@@ -1785,6 +1788,7 @@ export const Actions = {
       const writtenKeys: string[] = [];
       let savedVersion = existing?.version ?? 1;
       let savedUpdatedAt = now;
+      let insertAttempted = false;
       try {
         if (newThumbKey && thumbBytes) {
           await ctx.blobs.put(newThumbKey, thumbBytes, {
@@ -1904,6 +1908,7 @@ export const Actions = {
           savedVersion = savedRow.version;
           savedUpdatedAt = savedRow.updatedAt;
         } else {
+          insertAttempted = true;
           const [inserted] = await db
             .insert(schema.cards)
             .values({
@@ -1933,8 +1938,9 @@ export const Actions = {
         }
         // Concurrent first saves of the same draft: the unique
         // save_request_id index let one insert win; the loser
-        // returns the winner's card instead of an error.
-        if (!args.id && args.idempotencyKey) {
+        // returns the winner's card instead of an error. Never
+        // trigger on a replayed UPDATE or a pre-insert blob failure.
+        if (!replayed && insertAttempted && args.idempotencyKey) {
           const [winner] = await db
             .select()
             .from(schema.cards)
@@ -2664,20 +2670,24 @@ export const Actions = {
         // the original itself is the display photo, as in the
         // client's v3/v4 rebuild fallback.
         if (!target.imageBlobKey && target.originalImageBlobKey) {
+          // 本來有顯示圖 bytes 卻寫不進去（或被消毒丟棄）
+          // 才需要待補標記；只有原圖的備份以原圖為顯示圖
+          // 是完整狀態，不標待補。必須與退回原圖同一次寫入
+          // DB，否則 syncPhotoPending 見記憶體已為 true 會
+          // 略過更新，導致重匯永遠補不回顯示圖。
+          const markPending = Boolean(
+            item.imageBase64 ||
+              item.photoIssues.some((issue) => issue.kind === "display"),
+          );
           try {
             await conditionalCardUpdate(target, {
               imageBlobKey: target.originalImageBlobKey,
               // Display is now the (never enhanced) original.
               photoEnhanced: 0,
+              ...(markPending ? { photoPending: 1 } : {}),
             });
             target.imageBlobKey = target.originalImageBlobKey;
-            // 本來有顯示圖 bytes 卻寫不進去（或被消毒丟棄）
-            // 才需要待補標記；只有原圖的備份以原圖為顯示圖
-            // 是完整狀態，不標待補。
-            if (
-              item.imageBase64 ||
-              item.photoIssues.some((issue) => issue.kind === "display")
-            ) {
+            if (markPending) {
               target.photoPending = true;
             }
             filled = true;
@@ -3008,6 +3018,20 @@ export const Actions = {
             );
             if (filled) photosRestored++;
             await syncPhotoPending(duplicate, item, index, failures);
+            // Deferred-photo import (phase="photos"): if the original
+            // photo failed permanently while display succeeded (or no
+            // original exists and card is no longer pending), clear
+            // cropQuad so a later crop editor won't re-apply original
+            // coordinates onto an already-cropped display photo.
+            if (
+              failures.length > 0 &&
+              !duplicate.originalImageBlobKey &&
+              !duplicate.photoPending
+            ) {
+              await conditionalCardUpdate(duplicate, { cropQuad: null }).catch(
+                () => undefined,
+              );
+            }
             if (!filled && !fieldFilled && failures.length === 0) {
               skip(index, label, "與既有或同批名片整張相同");
             }
@@ -3724,10 +3748,15 @@ export const Actions = {
       const stripDelimiters = (text: string) =>
         text.replace(/<\/?search_results>/gi, "");
       const numbered = results
-        .map(
-          (r, i) =>
-            `[${i + 1}] ${stripDelimiters(r.title)}\n${r.url}\n${stripDelimiters(r.snippet)}`,
-        )
+        .map((r, i) => {
+          let safeUrl = r.url;
+          try {
+            safeUrl = new URL(r.url).href;
+          } catch {
+            // Keep validated URL string if URL constructor fails.
+          }
+          return `[${i + 1}] ${stripDelimiters(r.title)}\n${stripDelimiters(safeUrl)}\n${stripDelimiters(r.snippet)}`;
+        })
         .join("\n\n");
       const summarySchema = z.object({ summary: z.string() });
       const buildPrompt = (retry: boolean) =>
@@ -4124,6 +4153,9 @@ export const Actions = {
             name: schema.cards.name,
             surname: schema.cards.surname,
             givenName: schema.cards.givenName,
+            nameEn: schema.cards.nameEn,
+            surnameEn: schema.cards.surnameEn,
+            givenNameEn: schema.cards.givenNameEn,
             company: schema.cards.company,
             emailSubject: schema.cards.emailSubject,
             emailBody: schema.cards.emailBody,
@@ -4139,8 +4171,11 @@ export const Actions = {
         // One side matching is enough (the user may have just
         // corrected the name or company in the form).
         const storedPerson =
-          row.name || `${row.surname}${row.givenName}`.trim();
-        const normId = (v: string) => v.replace(/\s/g, "").toLowerCase();
+          row.name ||
+          `${row.surname}${row.givenName}`.trim() ||
+          englishNameOf(row);
+        const normId = (v: string) =>
+          v.replace(/臺/g, "台").replace(/\s/g, "").toLowerCase();
         const personMatches =
           !person || !storedPerson || normId(person) === normId(storedPerson);
         const companyMatches =
@@ -4565,9 +4600,9 @@ export const Actions = {
         let cropQuad = card.cropQuad;
         let displayIsOriginal = false;
         let photoEnhanced = card.photoEnhanced;
-        // Every missing file identified (card+kind+blob key),
-        // thumbnail included: the replacement check compares
-        // identities, not counts (H2 residual).
+        // Every missing photo file identified (card+kind+blob key),
+        // excluding derived thumbnails (which regenerate on demand):
+        // the replacement check compares identities, not counts (H2).
         const missingPhotos: string[] = [];
         const miss = (kind: string, key: string) =>
           missingPhotos.push(`${row.id}:${kind}:${key}`);
@@ -4778,7 +4813,9 @@ export const Actions = {
         const zipEntryInputs = [
           {
             name: "data.json",
-            data: encoder.encode(JSON.stringify(payload, null, 2)),
+            // Compact JSON matches BackupVolumePlanner's jsonByteLength
+            // estimate so a volume under 60 MiB never inflates past 64 MiB.
+            data: encoder.encode(JSON.stringify(payload)),
             compress: true,
           },
           {
@@ -4898,7 +4935,10 @@ export const Actions = {
           existingIdentityKnown: existingRows.every(
             (row) =>
               row.missingPhotosKnown === 1 &&
-              isMissingPhotosRecordValid(row.missingPhotos),
+              isMissingPhotosRecordValid(row.missingPhotos) &&
+              (row.photosMissing === 0 ||
+                countMissingPhotoCards(parseMissingPhotos(row.missingPhotos)) >
+                  0),
           ),
           hasExisting: existingRows.length > 0,
           newMissing,
@@ -4947,13 +4987,13 @@ export const Actions = {
         };
       }
       let savedVolumes: MonthlyBackupRow[];
+      const snapshotKeys = existingRows.map((row) => row.blobKey).join("|");
       try {
         const currentRows = await db
           .select()
           .from(schema.monthlyBackups)
           .where(eq(schema.monthlyBackups.monthKey, monthKey))
           .orderBy(asc(schema.monthlyBackups.volumeIndex));
-        const snapshotKeys = existingRows.map((row) => row.blobKey).join("|");
         const currentKeys = currentRows.map((row) => row.blobKey).join("|");
         if (snapshotKeys !== currentKeys) {
           await discardVolumes();
@@ -5028,9 +5068,15 @@ export const Actions = {
           .orderBy(asc(schema.monthlyBackups.volumeIndex))
           .catch(() => []);
         const newKeys = new Set(volumeMetas.map((meta) => meta.blobKey));
+        const winnerKeys = winnerRows.map((row) => row.blobKey).join("|");
+        // Only treat as a concurrent winner if no existing rows were present
+        // at start OR another writer actually replaced the snapshot meanwhile;
+        // otherwise a real DB failure during rebuild rolled back to our own
+        // existingRows and must rethrow instead of reporting status="exists".
         if (
           winnerRows.length > 0 &&
-          winnerRows.every((row) => !newKeys.has(row.blobKey))
+          winnerRows.every((row) => !newKeys.has(row.blobKey)) &&
+          (existingRows.length === 0 || winnerKeys !== snapshotKeys)
         ) {
           return {
             status: "exists" as const,
@@ -5178,7 +5224,13 @@ export const Actions = {
             { spaceDir: ctx.spaceDir, blobKey },
           );
           return base64ToBytes(stored.dataBase64);
-        } catch {
+        } catch (error) {
+          if (
+            error instanceof Error &&
+            error.message.includes("空間目錄驗證失敗")
+          ) {
+            throw error;
+          }
           return null;
         }
       };

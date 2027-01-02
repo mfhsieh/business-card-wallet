@@ -39,7 +39,7 @@ function validateJpeg(bytes: Uint8Array): PhotoType | null {
   if (len < 4) return null;
   // SOI
   if (bytes[0] !== 0xff || bytes[1] !== 0xd8) return null;
-  // EOI 必須在檔尾（允許尾端少量 padding 0x00／0xFF，
+  // EOI 必須在檔尾（允許尾端少量 0x00 padding，
   // 部分相機／編碼器會補齊；截斷檔找不到 EOI）。
   let tail = len;
   while (tail > 2 && bytes[tail - 1] === 0x00) {
@@ -281,12 +281,13 @@ function minimalOrientationApp1(orientation: number): Uint8Array {
 }
 
 export function stripPhotoMetadata(bytes: Uint8Array): Uint8Array {
-  if (bytes[0] === 0xff && bytes[1] === 0xd8) {
+  if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xd8) {
     const orientation = jpegOrientation(bytes);
     const parts: Uint8Array[] = [bytes.subarray(0, 2)];
     let orientationInserted = orientation === 1;
     let pos = 2;
     let changed = orientation !== 1;
+    let sawEoi = false;
     const ensureOrientationInserted = () => {
       if (!orientationInserted) {
         parts.push(minimalOrientationApp1(orientation));
@@ -309,14 +310,44 @@ export function stripPhotoMetadata(bytes: Uint8Array): Uint8Array {
       if (markerPos > markerStart) changed = true;
       if (marker === 0xda) {
         ensureOrientationInserted();
-        // SOS 起的 entropy 資料整段保留至檔尾。
-        parts.push(bytes.subarray(markerPos));
-        pos = bytes.length;
-        break;
+        if (pos + 2 > bytes.length) {
+          throw new Error("照片結構異常，無法安全移除中繼資料。");
+        }
+        const sosLength = ((bytes[pos] ?? 0) << 8) | (bytes[pos + 1] ?? 0);
+        if (sosLength < 2 || pos + sosLength > bytes.length) {
+          throw new Error("照片結構異常，無法安全移除中繼資料。");
+        }
+        // Scan entropy-coded scan data after SOS header (skipping 0xFF 0x00
+        // byte stuffing and 0xFFD0-0xFFD7 RSTn markers) until the next real
+        // marker so Progressive JPEG inter-scan APPn/COM segments are also stripped.
+        let scanPos = pos + sosLength;
+        while (scanPos < bytes.length) {
+          if (bytes[scanPos] !== 0xff) {
+            scanPos++;
+            continue;
+          }
+          const ffStart = scanPos;
+          while (scanPos < bytes.length && bytes[scanPos] === 0xff) scanPos++;
+          if (scanPos >= bytes.length) break;
+          const nextMarker = bytes[scanPos] ?? 0;
+          if (nextMarker === 0x00 || (nextMarker >= 0xd0 && nextMarker <= 0xd7)) {
+            scanPos++;
+            continue;
+          }
+          // Reached a real marker (e.g. another SOS, DHT, APPn, COM, or EOI).
+          scanPos = ffStart;
+          break;
+        }
+        parts.push(bytes.subarray(markerPos, scanPos));
+        pos = scanPos;
+        continue;
       }
       if (marker === 0xd9) {
         ensureOrientationInserted();
         parts.push(bytes.subarray(markerPos, markerPos + 2));
+        sawEoi = true;
+        if (pos < bytes.length) changed = true;
+        pos = bytes.length;
         break;
       }
       if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
@@ -353,8 +384,10 @@ export function stripPhotoMetadata(bytes: Uint8Array): Uint8Array {
       }
       pos += length;
     }
+    if (!sawEoi) {
+      throw new Error("照片結構異常，無法安全移除中繼資料。");
+    }
     ensureOrientationInserted();
-    if (pos < bytes.length) parts.push(bytes.subarray(pos));
     if (!changed) return bytes;
     const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
     let at = 0;
@@ -364,7 +397,17 @@ export function stripPhotoMetadata(bytes: Uint8Array): Uint8Array {
     }
     return out;
   }
-  if (bytes[0] === 0x89 && bytes[1] === 0x50) {
+  const isPngSignature =
+    bytes.length >= 8 &&
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47 &&
+    bytes[4] === 0x0d &&
+    bytes[5] === 0x0a &&
+    bytes[6] === 0x1a &&
+    bytes[7] === 0x0a;
+  if (isPngSignature) {
     // 白名單：只留繪圖必需 chunk；eXIf/文字/時間與未知
     // ancillary（可能夾帶 GPS/裝置資訊）全剝。
     const keep = new Set([
@@ -374,6 +417,7 @@ export function stripPhotoMetadata(bytes: Uint8Array): Uint8Array {
     const parts: Uint8Array[] = [bytes.subarray(0, 8)];
     let pos = 8;
     let changed = false;
+    let sawIend = false;
     while (pos + 12 <= bytes.length) {
       const length =
         (((bytes[pos] ?? 0) << 24) |
@@ -393,7 +437,14 @@ export function stripPhotoMetadata(bytes: Uint8Array): Uint8Array {
       if (!keep.has(type)) changed = true;
       else parts.push(bytes.subarray(pos, pos + 12 + length));
       pos += 12 + length;
-      if (type === "IEND") break;
+      if (type === "IEND") {
+        sawIend = true;
+        if (pos < bytes.length) changed = true;
+        break;
+      }
+    }
+    if (!sawIend) {
+      throw new Error("照片結構異常，無法安全移除中繼資料。");
     }
     if (!changed) return bytes;
     const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
@@ -404,5 +455,5 @@ export function stripPhotoMetadata(bytes: Uint8Array): Uint8Array {
     }
     return out;
   }
-  return bytes;
+  throw new Error("照片格式不支援或結構異常，無法安全移除中繼資料。");
 }

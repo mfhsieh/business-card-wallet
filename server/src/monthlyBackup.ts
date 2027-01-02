@@ -289,23 +289,14 @@ export function monthlyBackupVolumeFilename(
 }
 
 /** Retention by month: keep every volume of the newest
- * `keepMonths` monthKeys (ranked by each month's newest row),
+ * `keepMonths` monthKeys (ordered by `YYYY-MM` descending),
  * return the rest for blob + row deletion. */
 export function selectBackupVolumesToDelete<
   T extends { id: number; monthKey: string; createdAt: Date },
 >(rows: T[], keepMonths: number = MONTHLY_BACKUP_KEEP): T[] {
-  const newestByMonth = new Map<string, number>();
-  for (const row of rows) {
-    const at = row.createdAt.getTime();
-    if (at > (newestByMonth.get(row.monthKey) ?? -Infinity)) {
-      newestByMonth.set(row.monthKey, at);
-    }
-  }
+  const uniqueMonths = [...new Set(rows.map((row) => row.monthKey))];
   const keep = new Set(
-    [...newestByMonth.entries()]
-      .sort((a, b) => b[0].localeCompare(a[0]) || b[1] - a[1])
-      .slice(0, keepMonths)
-      .map(([monthKey]) => monthKey),
+    uniqueMonths.sort((a, b) => b.localeCompare(a)).slice(0, keepMonths),
   );
   return rows.filter((row) => !keep.has(row.monthKey));
 }
@@ -376,15 +367,7 @@ export {
   BACKUP_MAX_TOTAL_BYTES,
   type ZipEntryInput,
 } from "./zipWriter";
-import { BACKUP_MAX_CARDS } from "./zipWriter";
-
-export function assertMonthlyBackupCardCount(cardCount: number): void {
-  if (cardCount > BACKUP_MAX_CARDS) {
-    throw new Error(
-      `名片 ${cardCount} 張，超過備份匯入上限 ${BACKUP_MAX_CARDS} 張，無法建立可還原的月備份。`,
-    );
-  }
-}
+export { assertMonthlyBackupCardCount } from "./zipWriter";
 
 /** Whether a newly packed period may replace the stored one.
  * A transient blob failure must not replace a more complete

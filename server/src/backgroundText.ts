@@ -47,8 +47,8 @@ export function isNoPersonBackground(background: string): boolean {
 
 // An existing background with real person content. A 查無 result
 // must never overwrite it: the re-query keeps the old text and
-// surfaces a retryable failure instead (2026-12-26 user report
-// 「我手動按重新查詢，還是失敗」).
+// persists "kept" status so reopening shows the kept notice
+// rather than a failure (2026-12-26).
 export function hasSubstantivePersonBackground(background: string): boolean {
   const person = cleanedPersonText(background);
   return person.length >= 20 && !isNoPersonText(person);

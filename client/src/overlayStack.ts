@@ -16,3 +16,7 @@ export function pushOverlay(id: symbol): () => void {
 export function isTopOverlay(id: symbol): boolean {
   return stack[stack.length - 1] === id;
 }
+
+export function overlayDepth(): number {
+  return stack.length;
+}

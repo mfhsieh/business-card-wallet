@@ -16,6 +16,9 @@ import {
   type CardPoint,
   type RgbaImage,
 } from "./cardPhoto";
+import { jpegOrientation } from "./photoValidate";
+
+export { jpegOrientation as jpegExifOrientation };
 
 // Same quality the client canvas encodes display photos at
 // (canvasToJpeg 0.85), so a batch-enhanced photo matches what a
@@ -27,22 +30,6 @@ const JPEG_QUALITY = 85;
 // fails per-card instead of exhausting action memory.
 const MAX_DECODE_MP = 25;
 const MAX_DECODE_MB = 256;
-
-import { jpegOrientation } from "./photoValidate";
-
-/** EXIF orientation (1 = normal) from JPEG APP1, or 1 when absent /
- * unparsable. jpeg-js ignores EXIF, so a photo the browser displays
- * rotated via EXIF would come back un-rotated after re-encode —
- * the caller refuses those instead of silently changing framing.
- * Canvas-produced photos (everything this Space stores itself)
- * carry no EXIF. */
-export function jpegExifOrientation(bytes: Uint8Array): number {
-  try {
-    return jpegOrientation(bytes);
-  } catch {
-    return 1;
-  }
-}
 
 /** Decode a stored card photo to RGBA. Throws a user-readable
  * reason (reported per card by the batch action) for anything that
@@ -58,7 +45,7 @@ export function decodeJpegPhoto(bytes: Uint8Array): RgbaImage {
   if (!isJpeg) {
     throw new Error("照片格式不是 JPEG，無法批次強化");
   }
-  if (jpegExifOrientation(bytes) !== 1) {
+  if (jpegOrientation(bytes) !== 1) {
     throw new Error("照片含 EXIF 方向資訊，批次強化會改變方向，請重新裁切或重新辨識這張名片");
   }
   let decoded: { width: number; height: number; data: Uint8Array };

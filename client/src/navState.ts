@@ -23,7 +23,7 @@ import type { DetailTab, View } from "./cardTypes";
 // preserve them. Only navigation is stored, never card fields.
 export const NAV_STORAGE_KEY = "bce-nav-state";
 
-// Restore window: long enough to cover a deep research (10-minute
+// Restore window: long enough to cover a deep research (60-minute
 // poll window) plus the user spending a while on other pages
 // before returning, short enough that opening the space hours
 // later still starts on the list.

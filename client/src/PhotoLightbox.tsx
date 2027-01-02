@@ -95,7 +95,18 @@ export function PhotoLightbox({
   shareImageKind?: "share" | "download";
   shareImageBusy?: boolean;
 }) {
-  const [transform, setTransform] = useState<LightboxTransform>(FIT);
+  const [transform, setTransformState] = useState<LightboxTransform>(FIT);
+  const transformRef = useRef<LightboxTransform>(FIT);
+  const setTransform = (
+    updater:
+      | LightboxTransform
+      | ((prev: LightboxTransform) => LightboxTransform),
+  ) => {
+    const next =
+      typeof updater === "function" ? updater(transformRef.current) : updater;
+    transformRef.current = next;
+    setTransformState(next);
+  };
   const containerRef = useRef<HTMLDivElement>(null);
   const imageRef = useRef<HTMLImageElement>(null);
   // Active pointers by id, for drag (1) and pinch (2).
@@ -230,7 +241,7 @@ export function PhotoLightbox({
           x: (first.x + second.x) / 2,
           y: (first.y + second.y) / 2,
         },
-        startTransform: transform,
+        startTransform: transformRef.current,
         dragStart: first,
         moved: gestureRef.current?.moved ?? 0,
       };
@@ -238,7 +249,7 @@ export function PhotoLightbox({
       gestureRef.current = {
         pinchDistance: 0,
         pinchMid: first,
-        startTransform: transform,
+        startTransform: transformRef.current,
         dragStart: first,
         moved: 0,
       };
@@ -362,7 +373,11 @@ export function PhotoLightbox({
       onPointerUp={(e) => endPointer(e, false)}
       onPointerCancel={(e) => endPointer(e, true)}
       onClick={(e) => {
-        if (e.target === e.currentTarget && !suppressBackdropCloseRef.current) {
+        if (
+          e.target === e.currentTarget &&
+          !suppressBackdropCloseRef.current &&
+          isTopOverlay(overlayIdRef.current)
+        ) {
           onClose();
         }
       }}

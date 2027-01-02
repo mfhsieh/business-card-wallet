@@ -136,7 +136,13 @@ export function validateSpaceDir(spaceDir: string): string {
     ) {
       throw new Error("not a typescript space");
     }
-    if (!statSync(join(real, "blobs", "objects")).isDirectory()) {
+    const blobsDir = realpathSync(join(real, "blobs"));
+    const objectsDir = realpathSync(join(real, "blobs", "objects"));
+    if (
+      !isWithinDirectory(real, blobsDir) ||
+      !isWithinDirectory(blobsDir, objectsDir) ||
+      !statSync(objectsDir).isDirectory()
+    ) {
       throw new Error("no blob objects");
     }
     if (!statSync(join(real, "app.db")).isFile()) {
@@ -161,18 +167,30 @@ export function containedObjectPath(
   spaceDir: string,
   objectPath: string,
 ): string {
-  const objectsDir = realpathSync(join(spaceDir, "blobs", "objects"));
+  const realSpace = realpathSync(spaceDir);
+  const blobsDir = realpathSync(join(realSpace, "blobs"));
+  const objectsDir = realpathSync(join(realSpace, "blobs", "objects"));
   const resolved = realpathSync(objectPath);
-  if (!isWithinDirectory(objectsDir, resolved) || !statSync(resolved).isFile()) {
+  if (
+    !isWithinDirectory(realSpace, blobsDir) ||
+    !isWithinDirectory(blobsDir, objectsDir) ||
+    !isWithinDirectory(objectsDir, resolved) ||
+    !statSync(resolved).isFile()
+  ) {
     throw new Error("找不到檔案。");
   }
   return resolved;
 }
 
 function containedBlobIndexPath(spaceDir: string): string {
-  const blobsDir = realpathSync(join(spaceDir, "blobs"));
+  const realSpace = realpathSync(spaceDir);
+  const blobsDir = realpathSync(join(realSpace, "blobs"));
   const indexPath = realpathSync(join(blobsDir, "index.sqlite"));
-  if (!isWithinDirectory(blobsDir, indexPath) || !statSync(indexPath).isFile()) {
+  if (
+    !isWithinDirectory(realSpace, blobsDir) ||
+    !isWithinDirectory(blobsDir, indexPath) ||
+    !statSync(indexPath).isFile()
+  ) {
     throw new Error("找不到檔案。");
   }
   return indexPath;

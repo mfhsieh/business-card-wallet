@@ -476,11 +476,15 @@ export function decodeWithCharset(
  * line's CHARSET, else the file's first declared CHARSET,
  * else UTF-8. Line heads (names/params) are ASCII by spec. */
 export function decodeVCardBytes(bytes: Uint8Array): string {
-  const head = new TextDecoder("ascii").decode(bytes.slice(0, 65536));
-  const fileCharset = head.match(/CHARSET=([A-Za-z0-9._-]+)/i)?.[1] ?? "utf-8";
-  // Fast path: plain UTF-8 (the overwhelmingly common case,
-  // including this app's own exports) decodes whole.
-  if (/^utf-?8$/i.test(fileCharset)) {
+  const asciiAll = new TextDecoder("ascii").decode(bytes);
+  const fileCharset =
+    asciiAll.match(/CHARSET=([A-Za-z0-9._-]+)/i)?.[1] ?? "utf-8";
+  // Fast path: only decode whole-file as UTF-8 when the entire file
+  // declares no non-UTF-8 CHARSET (mixed UTF-8 + Big5 files must use
+  // the per-line decoder below).
+  const hasNonUtf8Charset =
+    /CHARSET=(?!utf-?8(?![A-Za-z0-9._-]))[A-Za-z0-9._-]+/i.test(asciiAll);
+  if (/^utf-?8$/i.test(fileCharset) && !hasNonUtf8Charset) {
     return new TextDecoder("utf-8").decode(bytes);
   }
   const lines: string[] = [];

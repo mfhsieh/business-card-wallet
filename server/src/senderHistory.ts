@@ -192,38 +192,43 @@ async function insertSenderProfileIfAbsent(
   return row ? rowToSenderProfile(row) : profile;
 }
 
-// Update only one field's current/history columns, so saving 姓名
-// on this device cannot overwrite a 公司 edit made on another
-// device after this request read the row.
+// Update only the specified field(s)' current/history columns in a
+// single SQL UPDATE, so saving one field on this device cannot
+// overwrite an edit to another field made concurrently elsewhere.
+async function updateSenderFieldsColumns(
+  ctx: Ctx,
+  profile: SenderProfileData,
+  fields: readonly SenderField[],
+): Promise<void> {
+  if (fields.length === 0) return;
+  const db = ctx.db<typeof schema>();
+  const set: Partial<typeof schema.senderProfile.$inferInsert> = {
+    updatedAt: new Date(),
+  };
+  for (const field of fields) {
+    if (field === "name") {
+      set.name = profile.current.name;
+      set.nameHistory = JSON.stringify(profile.history.name);
+    } else if (field === "company") {
+      set.company = profile.current.company;
+      set.companyHistory = JSON.stringify(profile.history.company);
+    } else {
+      set.title = profile.current.title;
+      set.titleHistory = JSON.stringify(profile.history.title);
+    }
+  }
+  await db
+    .update(schema.senderProfile)
+    .set(set)
+    .where(eq(schema.senderProfile.id, 1));
+}
+
 async function updateSenderFieldColumns(
   ctx: Ctx,
   profile: SenderProfileData,
   field: SenderField,
 ): Promise<void> {
-  const db = ctx.db<typeof schema>();
-  const now = new Date();
-  const set =
-    field === "name"
-      ? {
-          name: profile.current.name,
-          nameHistory: JSON.stringify(profile.history.name),
-          updatedAt: now,
-        }
-      : field === "company"
-        ? {
-            company: profile.current.company,
-            companyHistory: JSON.stringify(profile.history.company),
-            updatedAt: now,
-          }
-        : {
-            title: profile.current.title,
-            titleHistory: JSON.stringify(profile.history.title),
-            updatedAt: now,
-          };
-  await db
-    .update(schema.senderProfile)
-    .set(set)
-    .where(eq(schema.senderProfile.id, 1));
+  await updateSenderFieldsColumns(ctx, profile, [field]);
 }
 
 function applySenderField(
@@ -388,30 +393,24 @@ export async function recordSenderValues(
   ctx: Ctx,
   values: SenderValues,
 ): Promise<SenderProfileData> {
-  const row = await readSenderProfileRow(ctx);
-  const profile = mergeSenderValues(
-    row ? rowToSenderProfile(row) : emptySenderProfile(),
-    values,
+  const suppliedFields = SENDER_FIELDS.filter(
+    (field) => normalizeSenderValue(field, values[field]) !== "",
   );
+  const row = await readSenderProfileRow(ctx);
+  const existing = row ? rowToSenderProfile(row) : emptySenderProfile();
+  if (suppliedFields.length === 0) {
+    return existing;
+  }
+  const profile = mergeSenderValues(existing, values);
   if (row) {
-    const db = ctx.db<typeof schema>();
-    await db
-      .update(schema.senderProfile)
-      .set(profileToRowValues(profile, new Date()))
-      .where(eq(schema.senderProfile.id, 1));
+    // Only update supplied fields in a single UPDATE so concurrent edits
+    // to other fields on another device are never overwritten.
+    await updateSenderFieldsColumns(ctx, profile, suppliedFields);
     return profile;
   }
-  // A signature-less draft with no stored row creates no
-  // row at all: an empty singleton would block legacy
-  // migration on the device that still holds old values.
-  if (isEmptyProfile(profile)) return profile;
   const stored = await insertSenderProfileIfAbsent(ctx, profile);
   if (stored === profile) return stored;
   const merged = mergeSenderValues(stored, values);
-  const db = ctx.db<typeof schema>();
-  await db
-    .update(schema.senderProfile)
-    .set(profileToRowValues(merged, new Date()))
-    .where(eq(schema.senderProfile.id, 1));
+  await updateSenderFieldsColumns(ctx, merged, suppliedFields);
   return merged;
 }

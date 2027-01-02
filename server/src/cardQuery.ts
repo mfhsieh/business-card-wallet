@@ -6,7 +6,7 @@ import {
   normalizeTaiChar,
   phoneSearchVariants,
 } from "./normalize";
-import { contactEntry, phoneEntry, faxEntry, parseJsonArray } from "./cardSchema";
+import { contactEntry, phoneEntry, storedPhoneEntry, faxEntry, parseJsonArray } from "./cardSchema";
 import { deriveEnglishNameParts } from "./deriveCard";
 import { LIST_PAGE_DEFAULT, LIST_PAGE_MAX, paginate } from "./pagination";
 import { parseTags, sortTags } from "./tags";
@@ -329,24 +329,14 @@ export async function ensureSearchIndex(
 // Server-side keyword search matches the same stored index text, so
 // agent search and the client's local filter agree.
 //
-// SQL 預篩＋分頁（2027-01-02 code review 殘餘項擴展性再修：
-// 原 loadFilteredCards 每次把全表窄欄位——含每張約 2KB 的
-// 索引文字——讀進 JS 篩選，1,000 張以上匯出逐頁重掃、
-// agent 搜尋都愈來愈慢）：
+// SQL 精確篩選＋分頁（loadFilteredPage）：
 // - 無關鍵字無標籤（匯出逐頁取全部的常態）：SQL 直接
 //   ORDER BY＋LIMIT/OFFSET 取該頁 id，total 以 count(*)。
-// - 有篩選：SQL instr() 子字串預篩候選列（關鍵字逐一
-//   AND、標籤子字串），只把候選列的窄欄位讀進 JS 做
-//   精確複核（標籤須為完整元素、關鍵字語意同
-//   matchesSearchTexts）；預篩是超集、永不漏掉真命中
-//   （標籤元素必為 category 子字串；索引文字已小寫、
-//   臺→台，與關鍵字正規化一致），複核剔除子字串誤中。
-//   候選通常遠少於全表；關鍵字命中全表時退化為舊行為，
-//   結果不變。
-// - 索引版本不符的列存在且有關鍵字時：已存索引可能為
-//   空／過期，SQL 預篩會漏，改走舊全表窄欄位路徑並
-//   ensureSearchIndex 回填（組字改版後的一次性成本，
-//   之後回到預篩）。只篩標籤不需索引，不受影響。
+// - 有篩選：標籤以分隔符包覆後在 SQL 精確比對，關鍵字以
+//   instr() 在已存索引（search_text／background_text）比對；
+//   若有關鍵字且存在舊版索引列，先由 rebuildStaleSearchIndex
+//   分批回填（含熔斷），僅寫回失敗時才退回 persist:false 的
+//   JS 窄欄位精確篩選。
 // 標籤清單與 total 以 groupBy category＋count(*) 取得
 // （同摘要快速路徑），不再逐張 parseTags 全表。
 async function resolveSnapshotMaxId(
@@ -494,6 +484,7 @@ export async function loadFilteredPage(
   nextOffset: number;
   snapshotMaxId: number;
   snapshotStamp: string;
+  indexPersistFailed: boolean;
 }> {
   const db = ctx.db<typeof schema>();
   const parts = searchQueryParts(args.query);
@@ -587,6 +578,7 @@ export async function loadFilteredPage(
         nextOffset,
         snapshotMaxId,
         snapshotStamp: stamp,
+        indexPersistFailed: true,
       };
     }
   }
@@ -616,6 +608,7 @@ export async function loadFilteredPage(
     nextOffset,
     snapshotMaxId,
     snapshotStamp: stamp,
+    indexPersistFailed: false,
   };
 }
 
@@ -730,7 +723,7 @@ export const cardSummaryOut = z.object({
   // excluded) so the list call button can offer a choice when a
   // card has more than one number (2026-12-26 user「如何選擇那用
   // 那個電話？」); mobile above stays as the first-choice copy.
-  phones: z.array(phoneEntry),
+  phones: z.array(storedPhoneEntry),
   email: z.string(),
   category: z.string(),
   imageUrl: z.string().nullable(),

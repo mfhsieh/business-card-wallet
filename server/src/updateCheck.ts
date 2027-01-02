@@ -154,7 +154,8 @@ export function parseUpdateCheckResult(
     (record.codeFileCount as number) > (record.changedFileCount as number) ||
     (record.docOnly && (record.codeFileCount as number) !== 0) ||
     (record.status === "update-available" &&
-      (record.codeFileCount as number) === 0)
+      (record.codeFileCount as number) === 0 &&
+      (record.changedFileCount as number) < 300)
   ) {
     return null;
   }

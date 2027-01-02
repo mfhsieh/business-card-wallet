@@ -406,7 +406,7 @@ export async function buildBackupPackage(
     const blob = await createZip([
       {
         name: "data.json",
-        data: new TextEncoder().encode(JSON.stringify(payload, null, 2)),
+        data: new TextEncoder().encode(JSON.stringify(payload)),
         compress: true,
       },
       {

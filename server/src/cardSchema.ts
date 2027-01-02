@@ -122,7 +122,7 @@ export type CardFields = z.infer<typeof cardFields>;
 
 // Bounded like every other stored field (2026-12-27 code review
 // P2: sources 每筆 title/url 無上限）; fitBackground already
-// truncates titles to 500 and drops URLs over 2000 on write, so
+// truncates titles to 1000 and drops URLs over 4000 on write, so
 // these caps only reject pathological wire input.
 export const sourceSchema = z.object({
   title: z.string().max(1000),
