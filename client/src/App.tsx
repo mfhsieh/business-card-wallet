@@ -12,7 +12,7 @@ import { splitName, fullName, composeEnglishName, englishName, type CardGroup, t
 import { fullAddress, telHref, smsHref, canSendSms, needsPhonePicker, displayPhoneEntries, callablePhones, phoneTypeLabel, firstEmail, firstUrl, deriveStructured, cardFormMode, cardFormBackTarget, cardFormSaveLabel, showsBottomNav, showsFixedSaveBar, hasUnsavedDraft, shouldRecognizeAddedPhoto, type CardFormOrigin } from "./deriveForm";
 import { addQrQuietZone, buildVCard } from "./vcard";
 import { encodeQrUtf8, qrSvgPath, QR_MAX_PAYLOAD_BYTES } from "./qrCode";
-import { downloadFile, canShareFile, PNG_SHARE_TYPES, SVG_SHARE_TYPES, pickShareFile, isIOSDevice, isMobileDevice, safeFileBaseName, willShareFile } from "./shareFile";
+import { downloadFile, canShareFile, IMAGE_SHARE_TYPES, SVG_SHARE_TYPES, pickShareFile, isIOSDevice, isMobileDevice, safeFileBaseName, willShareFile, imageExtensionForType } from "./shareFile";
 import { type BackupPackage, type BackupPrepareResult, type ExportPhotoMode, backupFilename, backupSignature, buildBackupPackage } from "./backupPackage";
 import { type ImportCardPayload, type NormalizedImport, type PhotoExpect, MAX_IMPORT_CARDS, assertImportTextFileSize, IMPORT_BATCH_MAX_BYTES, parseVCardImport, normalizeImport, BackupJsonStreamParser, normalizeImportCard, imageUrlToBase64, planImportBatches, estimateZipCardBytes, estimateNormalizedCardBytes, photoExpectOf, hasPhotoExpect, textPhasePayload } from "./importParse";
 import { jsonByteLength } from "../../server/src/textBytes";
@@ -357,6 +357,18 @@ export function App() {
   // Card photo opened full-screen (lightbox: wheel/pinch/buttons
   // zoom, drag pan). Holds the image URL being viewed.
   const [lightboxSrc, setLightboxSrc] = useState<string | null>(null);
+  // 燈箱分享圖片（2027-01-02 使用者「在燈箱的工具列，新增
+  // 一個分享圖片的功能」）：開啟燈箱時先把圖片 blob 抓好
+  // 快取（lightboxPhotoRef 以 src 配對，換圖自動失效），
+  // 點分享時才能在點擊手勢內同步呼叫 navigator.share
+  // （iOS 手勢啟用限制，同 QR PNG 預先渲染的理由）；抓取
+  // 失敗存 null，點擊時再重抓一次。sharingLightboxPhoto
+  // 期間停用按鈕，避免連點開出兩次分享面板。
+  const lightboxPhotoRef = useRef<{
+    src: string;
+    blob: Promise<Blob | null>;
+  } | null>(null);
+  const [sharingLightboxPhoto, setSharingLightboxPhoto] = useState(false);
   const [pendingImage, setPendingImage] = useState<string | null>(null);
   // True after 刪除照片 in the edit view: the stored photo is
   // removed on the next save (server removePhoto flag). Cancel
@@ -5159,7 +5171,8 @@ export function App() {
   // somewhere the user can't find); on desktop always download
   // directly, no share sheet and no fallback panel, even when the
   // desktop browser supports file sharing. Applies to every file:
-  // .vcf, QR PNG/SVG, backup zip. Cancelling the share sheet
+  // .vcf, QR PNG/SVG, backup zip, card photo (lightbox). Cancelling
+  // the share sheet
   // (AbortError) ends the flow outright — no fallback panel pops up
   // after a deliberate cancel (user reported 2026-12-25). The in-page
   // panel appears only on mobile when sharing really failed, or on
@@ -5213,9 +5226,9 @@ export function App() {
         // wording after it must stay neutral — never 「分享完成」.
         setNotice("");
         // Files only — no title/text/url — identical call shape for
-        // every file type (.vcf, QR PNG/SVG, backup zip). QR images
-        // additionally share under a non-image MIME type
-        // (pickShareFile) so the shell treats them like the
+        // every file type (.vcf, QR PNG/SVG, backup zip, card
+        // photo). Images additionally share under a non-image
+        // MIME type (pickShareFile) so the shell treats them like the
         // .vcf/zip and shows the iOS system sheet instead of its
         // in-app media panel.
         await navigator.share({ files: [file] });
@@ -5295,6 +5308,61 @@ export function App() {
         type: "text/vcard;charset=utf-8",
       }),
     );
+  }
+
+  // 燈箱分享圖片（2027-01-02，見 lightboxSrc 處說明）：與
+  // 其他檔案同一套交付——手機開系統分享面板（圖片以
+  // IMAGE_SHARE_TYPES 非圖片標籤分享，系統面板提供「儲存
+  // 影像」，同 QR PNG）、桌機直接下載，按鈕文字／圖示以
+  // willShareFile 對齊。分享的是燈箱正在看的這張圖
+  // （previewUrl：伺服器 blob／object URL／data URL 皆可
+  // fetch），檔名「姓名-名片.jpg」（無姓名時「名片照片」，
+  // 副檔名依實際 MIME type）。取消分享不關燈箱，回到檢視。
+  async function fetchLightboxPhotoBlob(src: string): Promise<Blob | null> {
+    try {
+      const response = await fetch(src);
+      if (!response.ok) return null;
+      return await response.blob();
+    } catch {
+      return null;
+    }
+  }
+
+  useEffect(() => {
+    if (!lightboxSrc) return;
+    if (lightboxPhotoRef.current?.src === lightboxSrc) return;
+    const src = lightboxSrc;
+    lightboxPhotoRef.current = { src, blob: fetchLightboxPhotoBlob(src) };
+  }, [lightboxSrc]);
+
+  async function shareLightboxPhoto() {
+    const src = lightboxSrc;
+    if (!src || sharingLightboxPhoto) return;
+    setSharingLightboxPhoto(true);
+    try {
+      const cached = lightboxPhotoRef.current;
+      let blob =
+        cached?.src === src ? await cached.blob : null;
+      if (!blob) {
+        // 預抓失敗（或尚未預抓）：點擊當下再抓一次，並更新
+        // 快取供下次點擊同步分享。
+        const retry = fetchLightboxPhotoBlob(src);
+        lightboxPhotoRef.current = { src, blob: retry };
+        blob = await retry;
+      }
+      if (!blob) {
+        setNotice("圖片載入失敗，未分享，請確認網路後再試一次。", NOTICE_ERROR_MS);
+        return;
+      }
+      const rawName =
+        fullName(fields) || englishName(fields) || fields.company;
+      const filename = rawName.trim()
+        ? `${safeFileBaseName(rawName)}-名片.${imageExtensionForType(blob.type)}`
+        : `名片照片.${imageExtensionForType(blob.type)}`;
+      await deliverFile(filename, blob, "", IMAGE_SHARE_TYPES);
+    } finally {
+      setSharingLightboxPhoto(false);
+    }
   }
 
   function qrSvgElement(): SVGSVGElement | null {
@@ -5403,14 +5471,14 @@ export function App() {
     // media panel (see pickShareFile). PNG stays an image share —
     // 「儲存影像」 is the right action for it.
     if (cached && cached.vcard === vcard) {
-      void deliverFile(`${name}-qr.png`, cached.blob, "", PNG_SHARE_TYPES);
+      void deliverFile(`${name}-qr.png`, cached.blob, "", IMAGE_SHARE_TYPES);
       return;
     }
     // Cache miss (clicked before the pre-render finished): generate
     // now and share from the callback, as before.
     renderQrPngBlob((blob) => {
       qrPngCacheRef.current = { vcard, blob };
-      void deliverFile(`${name}-qr.png`, blob, "", PNG_SHARE_TYPES);
+      void deliverFile(`${name}-qr.png`, blob, "", IMAGE_SHARE_TYPES);
     });
   }
 
@@ -8991,7 +9059,7 @@ export function App() {
               onClick={downloadQrPng}
             >
               <QrCode size={18} />{" "}
-              {willShareFile("qr.png", "image/png", PNG_SHARE_TYPES) ? "分享 .PNG" : "下載 .PNG"}
+              {willShareFile("qr.png", "image/png", IMAGE_SHARE_TYPES) ? "分享 .PNG" : "下載 .PNG"}
             </button>
             <button
               type="button"
@@ -9033,6 +9101,15 @@ export function App() {
     </>
   );
 
+  // 燈箱分享按鈕文字／圖示對齊實際交付（手機分享、桌機
+  // 下載，同 willShareFile 規則）；實際檔名／type 要等
+  // blob 抓到才知道，判定只看名稱與 type 類別，用代表值。
+  const lightboxPhotoWillShare = willShareFile(
+    "名片.jpg",
+    "image/jpeg",
+    IMAGE_SHARE_TYPES,
+  );
+
   return (
     <div className="min-h-screen bg-[var(--bg)] text-[var(--text)]">
       <SafeAreaTopScrim backgroundColor="var(--bg)" />
@@ -9041,7 +9118,9 @@ export function App() {
         style={{ zoom: fontScale } as CSSProperties}
       >
         {(notice || researchToasts.length > 0) && (
-          <div className="fixed inset-x-4 top-safe-offset-3 z-30 mx-auto flex max-w-xl flex-col gap-2">
+          // z-[60] 高於燈箱（z-50，2027-01-02 燈箱分享圖片）：
+          // 在燈箱內分享／下載的結果通知要看得到，不能被燈箱蓋住。
+          <div className="fixed inset-x-4 top-safe-offset-3 z-[60] mx-auto flex max-w-xl flex-col gap-2">
             {notice && (
               <div
                 role={noticeIsError ? "alert" : "status"}
@@ -9203,6 +9282,12 @@ export function App() {
             src={lightboxSrc}
             alt="名片照片"
             onClose={() => setLightboxSrc(null)}
+            onShareImage={() => void shareLightboxPhoto()}
+            shareImageLabel={
+              lightboxPhotoWillShare ? "分享圖片" : "下載圖片"
+            }
+            shareImageKind={lightboxPhotoWillShare ? "share" : "download"}
+            shareImageBusy={sharingLightboxPhoto}
           />
         )}
 
@@ -9402,10 +9487,12 @@ export function App() {
         )}
 
         {delivery && (
+          // z-[60] 高於燈箱（z-50，同上）：燈箱內分享失敗時
+          // 這個面板是唯一的重試入口，被蓋住就等於沒反應。
           <div
             role="dialog"
             aria-label="檔案儲存"
-            className="fixed inset-x-4 bottom-toast-offset z-30 mx-auto max-w-xl rounded-2xl border border-[var(--panel-accent)]/40 bg-[var(--panel-bg)] px-5 py-4 text-[var(--panel-text)] shadow-[0_14px_34px_rgba(35,32,22,0.40)]"
+            className="fixed inset-x-4 bottom-toast-offset z-[60] mx-auto max-w-xl rounded-2xl border border-[var(--panel-accent)]/40 bg-[var(--panel-bg)] px-5 py-4 text-[var(--panel-text)] shadow-[0_14px_34px_rgba(35,32,22,0.40)]"
           >
             <p className="break-all text-base font-bold">{delivery.filename}</p>
             <p className="mt-1 text-sm text-[var(--panel-dim)]">

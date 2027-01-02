@@ -3,11 +3,17 @@
 // 關閉；手機桌機皆可」). Wheel zooms around the cursor, two
 // fingers pinch around their midpoint, one finger/mouse drags to
 // pan, double-tap/double-click toggles fit ↔ zoomed, and the
-// toolbar buttons zoom/reset/close. Esc and tapping the backdrop
-// also close. Transform math is exported pure for unit tests.
+// toolbar buttons zoom/reset/share/close (分享圖片 added
+// 2027-01-02 user「在燈箱的工具列，新增一個分享圖片的
+// 功能」; the share/download delivery itself lives in App.tsx,
+// this component only renders the button with the label/kind
+// App computed so the wording matches the actual behaviour —
+// 手機「分享圖片」、桌機「下載圖片」). Esc and tapping the
+// backdrop also close. Transform math is exported pure for
+// unit tests.
 
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type WheelEvent as ReactWheelEvent } from "react";
-import { Maximize, X, ZoomIn, ZoomOut } from "lucide-react";
+import { Download, Loader2, Maximize, Share2, X, ZoomIn, ZoomOut } from "lucide-react";
 import { nextTrapFocusIndex } from "./focusTrap";
 
 export const LIGHTBOX_MIN_SCALE = 1;
@@ -64,14 +70,29 @@ export function clampLightboxPan(
 
 const FIT: LightboxTransform = { scale: 1, tx: 0, ty: 0 };
 
+// Centring is within the Space's available area (the webview),
+// not the physical screen (2027-01-02 user「改回在 Space
+// 可用空間置中」after trying a host-header compensation that
+// centred on the screen and read as off-centre within the
+// Space). Do not re-add shell-chrome compensation.
+
 export function PhotoLightbox({
   src,
   alt,
   onClose,
+  onShareImage,
+  shareImageLabel = "分享圖片",
+  shareImageKind = "share",
+  shareImageBusy = false,
 }: {
   src: string;
   alt: string;
   onClose: () => void;
+  // 分享／下載目前這張圖片（見檔頭說明）；未提供時不顯示按鈕。
+  onShareImage?: () => void;
+  shareImageLabel?: string;
+  shareImageKind?: "share" | "download";
+  shareImageBusy?: boolean;
 }) {
   const [transform, setTransform] = useState<LightboxTransform>(FIT);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -400,6 +421,24 @@ export function PhotoLightbox({
           >
             <Maximize size={22} />
           </button>
+          {onShareImage && (
+            <button
+              type="button"
+              aria-label={shareImageLabel}
+              title={shareImageLabel}
+              disabled={shareImageBusy}
+              onClick={onShareImage}
+              className={toolbarBtn}
+            >
+              {shareImageBusy ? (
+                <Loader2 size={24} className="animate-spin" />
+              ) : shareImageKind === "download" ? (
+                <Download size={24} />
+              ) : (
+                <Share2 size={24} />
+              )}
+            </button>
+          )}
         </div>
       </div>
     </div>

@@ -1,7 +1,8 @@
 // Download filename sanitising (2026-12-27 second code review
 // P2): card name/company are foreign data used as file names.
+// Plus the lightbox share-image extension mapping (2027-01-02).
 import { describe, expect, test } from "bun:test";
-import { safeFileBaseName } from "../client/src/shareFile";
+import { imageExtensionForType, safeFileBaseName } from "../client/src/shareFile";
 
 describe("safeFileBaseName", () => {
   test("keeps ordinary Chinese/English names", () => {
@@ -21,5 +22,20 @@ describe("safeFileBaseName", () => {
     expect(safeFileBaseName("")).toBe("contact");
     expect(safeFileBaseName("///")).toBe("contact");
     expect(safeFileBaseName("長".repeat(200))).toHaveLength(80);
+  });
+});
+
+describe("imageExtensionForType", () => {
+  test("maps raster image types to their extension", () => {
+    expect(imageExtensionForType("image/jpeg")).toBe("jpg");
+    expect(imageExtensionForType("image/png")).toBe("png");
+    expect(imageExtensionForType("image/webp")).toBe("webp");
+    expect(imageExtensionForType("image/gif")).toBe("gif");
+  });
+
+  test("ignores parameters/case and defaults unknown to jpg", () => {
+    expect(imageExtensionForType("IMAGE/PNG; charset=binary")).toBe("png");
+    expect(imageExtensionForType("application/octet-stream")).toBe("jpg");
+    expect(imageExtensionForType("")).toBe("jpg");
   });
 });

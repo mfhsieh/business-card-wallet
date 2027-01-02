@@ -19,17 +19,19 @@ export function canShareFile(file: File): boolean {
   }
 }
 
-// The File actually handed to navigator.share. QR images are
-// re-labelled with a non-image share type — filename and bytes
-// unchanged, so receivers still see a .png/.svg — because the Muse
-// shell routes image/* shares to its own in-app 「分享到」 panel
+// The File actually handed to navigator.share. QR images and the
+// card photo (lightbox 分享圖片， 2027-01-02) are re-labelled
+// with a non-image share type — filename and bytes unchanged, so
+// receivers still see a .png/.svg/.jpg — because the Muse shell
+// routes image/* shares to its own in-app 「分享到」 panel
 // instead of the iOS system share sheet, while non-image files
 // (.vcf, backup zip) get the system sheet (user compared the two
 // 2026-12-25 and asked for the system sheet).
 //
-// PNG shares as application/octet-stream: the system sheet treats
-// it as an image file and offers 「儲存影像」, which is right for
-// a PNG. SVG must NOT offer 「儲存影像」 — an SVG belongs in
+// Raster images (QR PNG, card photo) share as
+// application/octet-stream: the system sheet treats it as an
+// image file and offers 「儲存影像」, which is right for a PNG
+// or a photo. SVG must NOT offer 「儲存影像」 — an SVG belongs in
 // Files, not Photos (user 2026-12-25:「分享 svg 不應該出現儲存
 // 影像，出現儲存到檔案比較好」). Octet-stream alone did not do
 // that: the sheet still showed 「影像」 with 「儲存影像」, either
@@ -45,8 +47,25 @@ export function canShareFile(file: File): boolean {
 // can change that without renaming the file. The
 // stored/downloaded blob keeps its true type either way — only the
 // share copy is re-labelled.
-export const PNG_SHARE_TYPES = ["application/octet-stream"];
+export const IMAGE_SHARE_TYPES = ["application/octet-stream"];
 export const SVG_SHARE_TYPES = ["text/plain", "application/octet-stream"];
+
+// 圖片檔名副檔名（燈箱分享圖片用，2027-01-02）：依 blob 的
+// MIME type 決定，顯示圖絕大多數是 JPEG、匯入原圖可能是
+// PNG/WebP/GIF；未知或缺 type 時用 .jpg（接收端多以內容
+// 嗅探判讀，副檔名不符不影響開啟）。
+export function imageExtensionForType(type: string): string {
+  switch (type.split(";")[0]?.trim().toLowerCase()) {
+    case "image/png":
+      return "png";
+    case "image/webp":
+      return "webp";
+    case "image/gif":
+      return "gif";
+    default:
+      return "jpg";
+  }
+}
 
 export function pickShareFile(
   filename: string,
