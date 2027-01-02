@@ -10,6 +10,7 @@ import {
   backgroundIndexText as serverBackgroundIndexText,
   buildSearchTexts,
   matchesSearchTexts,
+  searchQueryParts,
   SEARCH_INDEX_VERSION,
   searchIndexColumns,
   type SearchableRow,
@@ -212,5 +213,17 @@ describe("filterCardsBySearchAndTag", () => {
     expect(filterCardsBySearchAndTag(cards, "林小華", "金融")).toEqual([card]);
     expect(filterCardsBySearchAndTag(cards, "林小華", "客戶")).toEqual([]);
     expect(filterCardsBySearchAndTag(cards, "", "")).toEqual(cards);
+  });
+});
+
+describe("searchQueryParts (SQL prefilter shares the JS split)", () => {
+  test("normalises case, 臺→台 and whitespace runs", () => {
+    expect(searchQueryParts("  臺北  Example\t銀行 ")).toEqual([
+      "台北",
+      "example",
+      "銀行",
+    ]);
+    expect(searchQueryParts("")).toEqual([]);
+    expect(searchQueryParts("   ")).toEqual([]);
   });
 });

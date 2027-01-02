@@ -134,8 +134,9 @@ export type ZipIndex = {
    * deflated), verifying declared size + CRC-32. */
   readEntry: (entry: ZipEntryMeta) => Promise<Uint8Array>;
   /** The entry as a Blob without loading it (stored entries are
-   * a file slice; deflated entries are inflated once). Used to
-   * unwrap a backup zip that was zipped again. */
+   * a file slice, verified size + CRC-32 in chunks; deflated
+   * entries are inflated once). Used to unwrap a backup zip
+   * that was zipped again. */
   readEntryBlob: (entry: ZipEntryMeta) => Promise<Blob>;
 };
 
@@ -338,6 +339,31 @@ export async function openZipIndex(
   const readEntryBlob = async (entry: ZipEntryMeta): Promise<Blob> => {
     if (entry.method === 0) {
       const { start, end } = await entryDataRange(entry);
+      // Stored 路徑同樣驗 size + CRC-32（2027-01-02 code
+      // review 殘餘項：原直接回傳檔案切片，巢狀備份的
+      // 內層 zip 損壞要到內層逐檔讀取才爆、甚至被當成
+      // 另一份備份誤讀）。分塊串流驗證，不整檔載入，
+      // 切片仍是零複製回傳。
+      if (entry.compressedSize !== entry.size || end - start !== entry.size) {
+        throw new Error(
+          `備份檔已損壞（${entry.name} 校驗失敗），請重新選擇備份檔案。`,
+        );
+      }
+      let crc = 0;
+      const CHUNK_BYTES = 8 * 1024 * 1024;
+      for (let offset = start; offset < end; offset += CHUNK_BYTES) {
+        const chunk = new Uint8Array(
+          await blob
+            .slice(offset, Math.min(end, offset + CHUNK_BYTES))
+            .arrayBuffer(),
+        );
+        crc = crc32(chunk, crc);
+      }
+      if (crc !== entry.crc) {
+        throw new Error(
+          `備份檔已損壞（${entry.name} 校驗失敗），請重新選擇備份檔案。`,
+        );
+      }
       return blob.slice(start, end);
     }
     const bytes = await readEntry(entry);

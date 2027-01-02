@@ -11,7 +11,7 @@
 // 標記 data-browser-shell 並設定 --browser-shell-bottom，
 // theme.css 的底部預留（pb-bottom-bar／toast／筆劃索引／
 // pb-safe／根容器下內距）取它與主機回報值的較大者。主機
-// 日後若正確回報底欄高度（>= 80px），本偵測自動停用，
+// 日後若正確回報底欄高度（達所需預留），本偵測自動停用，
 // 回到主機值主導，不需再改程式。
 //
 // 預留高度依開啟方式分兩種（2027-01-02 使用者附截圖
@@ -35,10 +35,12 @@
 export const BROWSER_TAB_SHELL_BOTTOM_PX = 62;
 export const STANDALONE_SHELL_BOTTOM_PX = 96;
 
-// 主機回報達到此高度視為已含殼層底欄（安全區約 34px，
-// 實際遮擋約 52–86px，取中間偏上為界），不再套用本檔
-// 的推估值，改由主機值主導。
-const HOST_BOTTOM_ALREADY_RESERVED_PX = 80;
+// 主機回報達到「該開啟方式所需預留」視為已含殼層底欄，
+// 不再套用本檔的推估值，改由主機值主導（2027-01-02
+// code review 邊界修正：原一律以 80px 為界，主機回報
+// 80–95px 時 standalone 仍少預留最多 16px；改依開啟
+// 方式分界——分頁需 62px、standalone 需 96px，主機值
+// 未達所需時照常套推估，CSS 取較大者，不重複預留）。
 
 export type BrowserShellSignals = {
   embedded: boolean;
@@ -62,6 +64,10 @@ function isMobileBrowserUserAgent(userAgent: string): boolean {
   if (/Version\/[\d.]+/.test(userAgent) && /Safari\//.test(userAgent)) {
     return true;
   }
+  // Android Firefox（2027-01-02 code review 邊界修正：
+  // 原只認 Chrome/，Firefox 開啟網頁版時底欄同樣疊壓卻
+  // 未預留）：UA 為 Android＋Mobile＋Firefox/，無 Chrome/。
+  if (/Android/.test(userAgent) && /Firefox\//.test(userAgent)) return true;
   return /Android/.test(userAgent) && /Chrome\//.test(userAgent);
 }
 
@@ -75,7 +81,10 @@ export function needsBrowserShellBottomReserve(
   if (Math.min(signals.viewportWidth, signals.viewportHeight) > 600) {
     return false;
   }
-  if (signals.hostBottomPaddingPx >= HOST_BOTTOM_ALREADY_RESERVED_PX) {
+  const neededPx = signals.standalone
+    ? STANDALONE_SHELL_BOTTOM_PX
+    : BROWSER_TAB_SHELL_BOTTOM_PX;
+  if (signals.hostBottomPaddingPx >= neededPx) {
     return false;
   }
   return isMobileBrowserUserAgent(signals.userAgent);

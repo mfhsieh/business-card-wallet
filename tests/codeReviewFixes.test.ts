@@ -133,6 +133,14 @@ describe("code review fixes", () => {
         { type: "work", value: "https://example.com\r\nX-EVIL:1" },
         // Percent-encoded space is a valid URI and exports.
         { type: "home", value: "https://example.com/a%20b" },
+        // Non-http(s) schemes are skipped, never mangled into
+        // https://ftp://… (2027-01-02 code review residual).
+        { type: "work", value: "ftp://files.example.com/card" },
+        { type: "work", value: "javascript:alert(1)" },
+        // No scheme / protocol-relative / host:port get https.
+        { type: "work", value: "www.example.com" },
+        { type: "home", value: "//example.net/path" },
+        { type: "work", value: "example.org:8080/path" },
       ],
       poBox: "",
       extendedAddress: "",
@@ -146,6 +154,11 @@ describe("code review fixes", () => {
     });
     expect(vcf).toContain("URL;TYPE=WORK:https://maps.google.com/@25.033,121.565,15z");
     expect(vcf).toContain("URL;TYPE=HOME:https://example.com/a%20b");
+    expect(vcf).not.toContain("ftp:");
+    expect(vcf).not.toContain("javascript:");
+    expect(vcf).toContain("URL;TYPE=WORK:https://www.example.com");
+    expect(vcf).toContain("URL;TYPE=HOME:https://example.net/path");
+    expect(vcf).toContain("URL;TYPE=WORK:https://example.org:8080/path");
     expect(vcf).not.toContain("a b");
     expect(vcf).not.toContain("example .com");
     expect(vcf).not.toContain("\tpath");

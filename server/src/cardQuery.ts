@@ -8,7 +8,7 @@ import {
 } from "./normalize";
 import { contactEntry, phoneEntry, faxEntry, parseJsonArray } from "./cardSchema";
 import { deriveEnglishNameParts } from "./deriveCard";
-import { LIST_PAGE_DEFAULT, LIST_PAGE_MAX } from "./pagination";
+import { LIST_PAGE_DEFAULT, LIST_PAGE_MAX, paginate } from "./pagination";
 import { parseTags, sortTags } from "./tags";
 
 // 本機搜尋索引（2027-01-02 使用者「用本機索引，搜尋即時
@@ -19,7 +19,7 @@ import { parseTags, sortTags } from "./tags";
 // backgroundText，不必重抓列表（2026-12-26 使用者不要
 // 背景查詢完成觸發頁面 refresh）。兩者皆已小寫、臺→台；
 // 比對規則（多關鍵字 AND、台/臺等同）與下方
-// loadFilteredCards 的伺服器搜尋共用同一份組字與比對，
+// loadFilteredPage 的伺服器搜尋共用同一份組字與比對，
 // 兩邊結果一致。
 //
 // 預先準備、存成欄位（2027-01-02 使用者「預先準備索引：
@@ -176,19 +176,22 @@ export function searchIndexColumns(r: SearchableRow): {
 // vice versa). 用戶端 client/src/searchIndex.ts 是同一
 // 規則的鏡像，改這裡要同步改那裡（tests/searchIndex.test.ts
 // 鎖住兩邊一致）。
+/** 查詢字串拆成正規化關鍵字（去空白、小寫、臺→台）；
+ * JS 精確比對與 SQL instr 預篩共用同一拆法。 */
+export function searchQueryParts(query: string): string[] {
+  const q = query.trim().toLowerCase().replace(/臺/g, "台");
+  return q ? q.split(/\s+/) : [];
+}
+
 export function matchesSearchTexts(
   texts: { searchText: string; backgroundText: string },
   query: string,
 ): boolean {
-  const q = query.trim().toLowerCase().replace(/臺/g, "台");
-  if (!q) return true;
-  return q
-    .split(/\s+/)
-    .every(
-      (part) =>
-        texts.searchText.includes(part) ||
-        texts.backgroundText.includes(part),
-    );
+  return searchQueryParts(query).every(
+    (part) =>
+      texts.searchText.includes(part) ||
+      texts.backgroundText.includes(part),
+  );
 }
 
 // 可搜尋欄位全集（SearchableRow 的 select 形狀）：索引
@@ -311,67 +314,161 @@ export async function ensureSearchIndex(
 }
 
 // Shared search/filter for the full list (export) and the lightweight
-// summaries (initial page load). The list view only needs a handful of
-// fields plus the display-photo URL; returning every field and both
-// photo URLs for every card made opening the space slow once the
-// wallet grew, so summaries skip email drafts and the original-photo
-// URL, and the full card is fetched on open. (Summaries do carry the
-// stored searchText/backgroundText local index — see above.)
-// Server-side keyword search matches the same stored index text
-// (rebuilding + backfilling only rows whose index version is
-// stale), so agent search and the client's local filter agree.
+// summaries. The list view only needs a handful of fields plus the
+// display-photo URL; returning every field and both photo URLs for
+// every card made opening the space slow once the wallet grew, so
+// summaries skip email drafts and the original-photo URL, and the
+// full card is fetched on open. (Summaries do carry the stored
+// searchText/backgroundText local index — see above.)
+// Server-side keyword search matches the same stored index text, so
+// agent search and the client's local filter agree.
 //
-// 窄欄位篩選（2027-01-02 code review 殘餘項擴展性）：篩選
-// 本身只讀 id／category／已存索引文字／version（回填條件），
-// 不再全表全欄位讀取（背景全文、Email 草稿、照片鍵、裁切
-// 範圍、瘦身快取等篩選用不到的大欄位）；回傳篩選後的 id
-// 順序，呼叫端分頁後以 fetchFullCardsByIds／
-// fetchSummaryCardsByIds 只取該頁的列。標籤清單與 total
-// 仍需全表 category，一併由同一窄查詢取得。索引版本不符
-// 的列由 ensureSearchIndex 以 id 重讀可搜尋欄位回填
-// （常態無此類列）。
-export async function loadFilteredCards(
+// SQL 預篩＋分頁（2027-01-02 code review 殘餘項擴展性再修：
+// 原 loadFilteredCards 每次把全表窄欄位——含每張約 2KB 的
+// 索引文字——讀進 JS 篩選，1,000 張以上匯出逐頁重掃、
+// agent 搜尋都愈來愈慢）：
+// - 無關鍵字無標籤（匯出逐頁取全部的常態）：SQL 直接
+//   ORDER BY＋LIMIT/OFFSET 取該頁 id，total 以 count(*)。
+// - 有篩選：SQL instr() 子字串預篩候選列（關鍵字逐一
+//   AND、標籤子字串），只把候選列的窄欄位讀進 JS 做
+//   精確複核（標籤須為完整元素、關鍵字語意同
+//   matchesSearchTexts）；預篩是超集、永不漏掉真命中
+//   （標籤元素必為 category 子字串；索引文字已小寫、
+//   臺→台，與關鍵字正規化一致），複核剔除子字串誤中。
+//   候選通常遠少於全表；關鍵字命中全表時退化為舊行為，
+//   結果不變。
+// - 索引版本不符的列存在且有關鍵字時：已存索引可能為
+//   空／過期，SQL 預篩會漏，改走舊全表窄欄位路徑並
+//   ensureSearchIndex 回填（組字改版後的一次性成本，
+//   之後回到預篩）。只篩標籤不需索引，不受影響。
+// 標籤清單與 total 以 selectDistinct category＋count(*)
+// 取得（同摘要快速路徑），不再逐張 parseTags 全表。
+async function loadCategoriesAndTotal(
   ctx: Ctx,
-  args: { query: string; category: string },
-): Promise<{ filteredIds: number[]; categories: string[]; total: number }> {
+): Promise<{ categories: string[]; total: number }> {
   const db = ctx.db<typeof schema>();
-  const rows = await db
+  const [countRows, categoryRows] = await Promise.all([
+    db.select({ n: sql<number>`count(*)` }).from(schema.cards),
+    db
+      .selectDistinct({ category: schema.cards.category })
+      .from(schema.cards),
+  ]);
+  return {
+    // 標籤清單：拆出全部已用標籤（category 以「、」串接，
+    // 見 tags.ts），預設例示在前、已用產業標籤次之、
+    // 自訂在後；未用到的預設例示不進列表篩選。
+    categories: sortTags(
+      categoryRows.flatMap((r) => parseTags(normalizeTaiChar(r.category))),
+    ),
+    total: countRows[0]?.n ?? 0,
+  };
+}
+
+export async function loadFilteredPage(
+  ctx: Ctx,
+  args: { query: string; category: string; limit: number; offset: number },
+): Promise<{
+  pageIds: number[];
+  categories: string[];
+  total: number;
+  filteredTotal: number;
+  hasMore: boolean;
+  nextOffset: number;
+}> {
+  const db = ctx.db<typeof schema>();
+  const parts = searchQueryParts(args.query);
+  const tag = normalizeTaiChar(args.category.trim());
+  const { categories, total } = await loadCategoriesAndTotal(ctx);
+  const exactFilter = (r: {
+    category: string;
+    searchText: string;
+    backgroundText: string;
+  }): boolean => {
+    // 依任一標籤篩選：名片的標籤清單包含所選標籤即命中。
+    if (
+      args.category &&
+      !parseTags(normalizeTaiChar(r.category)).includes(tag)
+    ) {
+      return false;
+    }
+    return matchesSearchTexts(r, args.query);
+  };
+  const pageOf = (filteredIds: number[]) => {
+    const { page, filteredTotal, hasMore, nextOffset } = paginate(
+      filteredIds,
+      args.limit,
+      args.offset,
+    );
+    return { pageIds: page, categories, total, filteredTotal, hasMore, nextOffset };
+  };
+
+  if (parts.length === 0 && !args.category) {
+    const rows = await db
+      .select({ id: schema.cards.id })
+      .from(schema.cards)
+      .orderBy(desc(schema.cards.createdAt), desc(schema.cards.id))
+      .limit(args.limit)
+      .offset(args.offset);
+    const nextOffset = args.offset + rows.length;
+    return {
+      pageIds: rows.map((r) => r.id),
+      categories,
+      total,
+      filteredTotal: total,
+      hasMore: nextOffset < total,
+      nextOffset,
+    };
+  }
+
+  if (parts.length > 0) {
+    const stale = await db
+      .select({ id: schema.cards.id })
+      .from(schema.cards)
+      .where(ne(schema.cards.searchIndexVersion, SEARCH_INDEX_VERSION))
+      .limit(1);
+    if (stale.length > 0) {
+      const rows = await db
+        .select({
+          id: schema.cards.id,
+          category: schema.cards.category,
+          searchText: schema.cards.searchText,
+          backgroundText: schema.cards.backgroundText,
+          searchIndexVersion: schema.cards.searchIndexVersion,
+          version: schema.cards.version,
+        })
+        .from(schema.cards)
+        .orderBy(desc(schema.cards.createdAt), desc(schema.cards.id));
+      await ensureSearchIndex(ctx, rows);
+      return pageOf(rows.filter(exactFilter).map((r) => r.id));
+    }
+  }
+
+  const conditions = [];
+  if (args.category) {
+    // 空白標籤：精確複核 includes("") 恆假，預篩以
+    // instr(..., '') 恆真會把全表拉進來；直接回空頁
+    // （與舊行為一致）。
+    if (!tag) return pageOf([]);
+    conditions.push(
+      sql`instr(replace(${schema.cards.category}, '臺', '台'), ${tag}) > 0`,
+    );
+  }
+  for (const part of parts) {
+    conditions.push(
+      sql`(instr(${schema.cards.searchText}, ${part}) > 0 or instr(${schema.cards.backgroundText}, ${part}) > 0)`,
+    );
+  }
+  const candidates = await db
     .select({
       id: schema.cards.id,
       category: schema.cards.category,
       searchText: schema.cards.searchText,
       backgroundText: schema.cards.backgroundText,
-      searchIndexVersion: schema.cards.searchIndexVersion,
-      version: schema.cards.version,
     })
     .from(schema.cards)
+    .where(and(...conditions))
     .orderBy(desc(schema.cards.createdAt), desc(schema.cards.id));
-  // 標籤清單：拆出每張名片的全部已用標籤（category 以「、」
-  // 串接，見 tags.ts），預設例示在前、已用產業標籤次之、
-  // 自訂在後；未用到的預設例示不進列表篩選。
-  const categories = sortTags(
-    rows.flatMap((r) => parseTags(normalizeTaiChar(r.category))),
-  );
-  // 無關鍵字（匯出取全部、只篩標籤）不需索引文字，也不
-  // 為此回填舊列——摘要載入會補。
-  if (args.query.trim()) {
-    await ensureSearchIndex(ctx, rows);
-  }
-  const filteredIds = rows
-    .filter((r) => {
-      // 依任一標籤篩選：名片的標籤清單包含所選標籤即命中。
-      if (
-        args.category &&
-        !parseTags(normalizeTaiChar(r.category)).includes(
-          normalizeTaiChar(args.category.trim()),
-        )
-      ) {
-        return false;
-      }
-      return matchesSearchTexts(r, args.query);
-    })
-    .map((r) => r.id);
-  return { filteredIds, categories, total: rows.length };
+  return pageOf(candidates.filter(exactFilter).map((r) => r.id));
 }
 
 // 依 id 清單取列並還原輸入順序（篩選後分頁的那一頁）。
@@ -508,7 +605,7 @@ export const cardSummaryOut = z.object({
 // 組索引所需的欄位全集只在版本不符需回填時才讀，見
 // ensureSearchIndex）；total 與分類清單以輕量查詢平行
 // 取得。有搜尋／篩選參數時（agent 直接呼叫）仍走
-// loadFilteredCards。
+// loadFilteredPage。
 const summaryColumns = {
   id: schema.cards.id,
   name: schema.cards.name,
@@ -552,22 +649,15 @@ export async function loadSummaryPage(
 } | null> {
   if (args.query.trim() || args.category) return null;
   const db = ctx.db<typeof schema>();
-  const [page, countRows, categoryRows] = await Promise.all([
+  const [page, { categories, total }] = await Promise.all([
     db
       .select(summaryColumns)
       .from(schema.cards)
       .orderBy(desc(schema.cards.createdAt), desc(schema.cards.id))
       .limit(args.limit)
       .offset(args.offset),
-    db.select({ n: sql<number>`count(*)` }).from(schema.cards),
-    db
-      .selectDistinct({ category: schema.cards.category })
-      .from(schema.cards),
+    loadCategoriesAndTotal(ctx),
   ]);
-  const total = countRows[0]?.n ?? 0;
-  const categories = sortTags(
-    categoryRows.flatMap((r) => parseTags(normalizeTaiChar(r.category))),
-  );
   // 舊列／組字改版後的列在此重組回填（常態無此類列，索引
   // 直接讀已存欄位）；各頁平行載入時每頁只補自己那頁。
   await ensureSearchIndex(ctx, page);

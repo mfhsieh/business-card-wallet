@@ -29,8 +29,13 @@ const CRC_TABLE = (() => {
   return table;
 })();
 
-export function crc32(data: Uint8Array): number {
-  let crc = 0xffffffff;
+/** CRC-32；previous 傳前一段的回傳值即可分段續算
+ * （crc32(b, crc32(a)) === crc32(concat(a, b))），供
+ * 大型 stored 條目分塊驗證、不整檔載入（2027-01-02
+ * code review 殘餘項：readEntryBlob stored 路徑未驗
+ * CRC）。 */
+export function crc32(data: Uint8Array, previous = 0): number {
+  let crc = (previous ^ 0xffffffff) >>> 0;
   for (let i = 0; i < data.length; i++) {
     crc = (CRC_TABLE[(crc ^ (data[i] ?? 0)) & 0xff] ?? 0) ^ (crc >>> 8);
   }

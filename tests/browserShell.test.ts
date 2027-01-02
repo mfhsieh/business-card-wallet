@@ -30,6 +30,8 @@ const ANDROID_WEBVIEW =
   "Mozilla/5.0 (Linux; Android 15; Pixel 9 Build/AP4A; wv) " +
   "AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 " +
   "Chrome/131.0.0.0 Mobile Safari/537.36";
+const ANDROID_FIREFOX =
+  "Mozilla/5.0 (Android 15; Mobile; rv:134.0) Gecko/134.0 Firefox/134.0";
 
 const base: BrowserShellSignals = {
   embedded: true,
@@ -72,6 +74,15 @@ describe("browser shell bottom reserve detection", () => {
     expect(
       needsBrowserShellBottomReserve({ ...base, userAgent: ANDROID_CHROME }),
     ).toBe(true);
+  });
+
+  test("Android Firefox embedded reserves (no Chrome/ in its UA)", () => {
+    expect(
+      needsBrowserShellBottomReserve({ ...base, userAgent: ANDROID_FIREFOX }),
+    ).toBe(true);
+    expect(
+      browserShellBottomReservePx({ ...base, userAgent: ANDROID_FIREFOX }),
+    ).toBe(62);
   });
 
   test("Muse app webviews do not reserve", () => {
@@ -125,5 +136,34 @@ describe("browser shell bottom reserve detection", () => {
     expect(
       needsBrowserShellBottomReserve({ ...base, hostBottomPaddingPx: 0 }),
     ).toBe(true);
+  });
+
+  test("host padding between the two reserves still tops up standalone", () => {
+    // 80–95px：分頁所需 62px 已足夠、不推估；standalone
+    // 所需 96px 未達，照常推估 96px（CSS 取較大者補足，
+    // 不重複預留）。原一律 80px 為界時 standalone 少留。
+    expect(
+      needsBrowserShellBottomReserve({ ...base, hostBottomPaddingPx: 80 }),
+    ).toBe(false);
+    expect(
+      browserShellBottomReservePx({
+        ...base,
+        standalone: true,
+        hostBottomPaddingPx: 80,
+      }),
+    ).toBe(96);
+    expect(
+      browserShellBottomReservePx({
+        ...base,
+        standalone: true,
+        hostBottomPaddingPx: 95,
+      }),
+    ).toBe(96);
+    expect(
+      browserShellBottomReservePx({ ...base, hostBottomPaddingPx: 61 }),
+    ).toBe(62);
+    expect(
+      browserShellBottomReservePx({ ...base, hostBottomPaddingPx: 62 }),
+    ).toBe(0);
   });
 });

@@ -9,6 +9,7 @@ import {
   resolveZipBackup,
   resolveZipBackupDeep,
 } from "../client/src/backupZip";
+import { crc32 } from "../server/src/zipWriter";
 
 const encoder = new TextEncoder();
 
@@ -36,6 +37,18 @@ async function flatBackupZip(): Promise<Blob> {
     { name: "images/card-0001.jpg", data: new Uint8Array([1, 2, 3, 4]) },
   ]);
 }
+
+describe("crc32 chunked continuation", () => {
+  test("crc32(b, crc32(a)) equals crc32 of the concatenation", () => {
+    const a = encoder.encode("名片快手備份");
+    const b = new Uint8Array([1, 2, 3, 4, 5]);
+    const whole = new Uint8Array(a.length + b.length);
+    whole.set(a);
+    whole.set(b, a.length);
+    expect(crc32(b, crc32(a))).toBe(crc32(whole));
+    expect(crc32(new Uint8Array(0))).toBe(0);
+  });
+});
 
 describe("resolveZipBackup", () => {
   test("flat backup resolves photo references", async () => {
@@ -444,6 +457,29 @@ describe("openZipBackup (streaming)", () => {
     expect(
       await stream.readPhotoBase64(stream.photos[0]?.original as never),
     ).toBe(btoa("\x01\x02\x03\x04"));
+  });
+
+  test("corrupt stored inner zip fails CRC at unwrap, not later", async () => {
+    // readEntryBlob stored 路徑驗 CRC（2027-01-02 code
+    // review 殘餘項）：內層 zip 以 stored 形式包在外層，
+    // 翻一個內層 byte，外層條目 CRC 即不符，開啟時就
+    // 以校驗失敗拒絕，不把損壞的內層當備份繼續讀。
+    const inner = new Uint8Array(await (await flatBackupZip()).arrayBuffer());
+    const outer = await createZip([
+      { name: "名片快手備份-20261228.zip", data: inner },
+    ]);
+    const bytes = new Uint8Array(await outer.arrayBuffer());
+    const at = bytes.findIndex((_, i) =>
+      inner.slice(0, 16).every((b, j) => bytes[i + j] === b),
+    );
+    expect(at).toBeGreaterThan(0);
+    bytes[at + 100] = (bytes[at + 100] ?? 0) ^ 0xff;
+    await expect(
+      openZipBackup(
+        new Blob([bytes as BlobPart], { type: "application/zip" }),
+        5000,
+      ),
+    ).rejects.toThrow("校驗失敗");
   });
 
   test("corrupt photo bytes fail on read with the entry name", async () => {

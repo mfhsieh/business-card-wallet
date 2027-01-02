@@ -41,7 +41,7 @@ export function matchesSearch(card: SearchIndexedCard, query: string): boolean {
     );
 }
 
-// 搜尋＋標籤篩選（與舊版伺服器 loadFilteredCards 同語意）：
+// 搜尋＋標籤篩選（與舊版伺服器 loadFilteredPage 同語意）：
 // 標籤依任一命中（名片標籤清單包含所選標籤），搜尋再疊加。
 export function filterCardsBySearchAndTag<T extends SearchIndexedCard>(
   cards: readonly T[],

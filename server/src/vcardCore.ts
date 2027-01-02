@@ -203,8 +203,29 @@ export function buildVCardFromFields(
   for (const url of f.urls) {
     const clean = sanitizeVcardUri(url.value);
     if (!clean) continue;
+    // 只匯出 http/https（與 externalLinks.webHref 同規則，
+    // 2027-01-02 code review 殘餘項）：無 scheme 補
+    // https://、// 補 https:；ftp:/javascript: 等其他
+    // scheme 原先被前置成 https://ftp://… 的壞網址，
+    // 改為整行不進 vCard/QR（資料仍保留在名片與
+    // data.json 備份）。
+    let href: string;
+    if (/^https?:\/\//i.test(clean)) {
+      href = clean;
+    } else if (clean.startsWith("//")) {
+      href = `https:${clean}`;
+    } else if (
+      /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(clean) &&
+      // example.com:8080／localhost:8080 是無 scheme 的
+      // host:port，不是 scheme，照常補 https://。
+      !/^[^/:?#]+:\d+(?:[/?#]|$)/.test(clean)
+    ) {
+      continue;
+    } else {
+      href = `https://${clean}`;
+    }
     lines.push(
-      `URL;TYPE=${sanitizeVcardType(url.type, "WORK")}:${/^https?:\/\//i.test(clean) ? clean : `https://${clean}`}`,
+      `URL;TYPE=${sanitizeVcardType(url.type, "WORK")}:${href}`,
     );
   }
   // ADR seven parts in RFC 2426 order; street carries house

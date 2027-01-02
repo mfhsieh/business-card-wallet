@@ -33,8 +33,7 @@ import { assertOwner, BACKGROUND_LIMIT, EMAIL_SUBJECT_LIMIT, EMAIL_BODY_LIMIT, N
 import { toCardOut, deriveStoredCard, deriveEnglishNameParts, englishNameOf, deriveCardFields, composeAddress, fillDistrictFromSameAddress, toRowValues, base64ToBytes } from "./deriveCard";
 import { recognizeSchema, recognizeCardImage } from "./recognize";
 import { type RecheckDiff, storedCardFields, compareCardFields } from "./recheckCompare";
-import { backgroundIndexText, ensureSearchIndex, fetchFullCardsByIds, fetchSummaryCardsByIds, importExistingColumns, loadFilteredCards, loadSummaryPage, listRequest, cardSummaryOut, pageMetaOut, searchableColumns, searchIndexColumns, type SummaryRow } from "./cardQuery";
-import { paginate } from "./pagination";
+import { backgroundIndexText, ensureSearchIndex, fetchFullCardsByIds, fetchSummaryCardsByIds, importExistingColumns, loadFilteredPage, loadSummaryPage, listRequest, cardSummaryOut, pageMetaOut, searchableColumns, searchIndexColumns, type SummaryRow } from "./cardQuery";
 import { cardIdentityKey } from "./importIdentity";
 import { type ImportPhotoIssue, type SanitizedImportCard, sanitizeImportCard, importCardLabel } from "./importSanitize";
 import {
@@ -296,17 +295,10 @@ export const Actions = {
     }),
     async handler(ctx, args) {
       assertOwner(ctx);
-      // 窄欄位篩選取 id 順序，分頁後只取該頁完整列
+      // SQL 預篩＋分頁取該頁 id，只取該頁完整列
       // （2027-01-02 擴展性，見 cardQuery.ts）。
-      const { filteredIds, categories, total } = await loadFilteredCards(
-        ctx,
-        args,
-      );
-      const { page: pageIds, filteredTotal, hasMore, nextOffset } = paginate(
-        filteredIds,
-        args.limit,
-        args.offset,
-      );
+      const { pageIds, categories, total, filteredTotal, hasMore, nextOffset } =
+        await loadFilteredPage(ctx, args);
       const page = await fetchFullCardsByIds(ctx, pageIds);
       return {
         cards: await Promise.all(page.map((r) => toCardOut(ctx, r))),
@@ -331,8 +323,8 @@ export const Actions = {
     async handler(ctx, args) {
       assertOwner(ctx);
       // 無篩選走摘要快速路徑（只 select 所需欄位、SQL 切頁）；
-      // 搜尋／分類篩選走窄欄位篩選取 id、分頁後只取該頁
-      // 摘要列（2026-12-28 載入改善；2027-01-02 窄欄位）。
+      // 搜尋／分類篩選走 SQL 預篩取該頁 id、只取該頁
+      // 摘要列（2026-12-28 載入改善；2027-01-02 預篩）。
       const fast = await loadSummaryPage(ctx, args);
       let page: SummaryRow[];
       let categories: string[];
@@ -344,13 +336,12 @@ export const Actions = {
         ({ page, categories, total, filteredTotal, hasMore, nextOffset } =
           fast);
       } else {
-        const loaded = await loadFilteredCards(ctx, args);
+        const loaded = await loadFilteredPage(ctx, args);
         categories = loaded.categories;
         total = loaded.total;
-        const paged = paginate(loaded.filteredIds, args.limit, args.offset);
-        ({ filteredTotal, hasMore, nextOffset } = paged);
-        page = await fetchSummaryCardsByIds(ctx, paged.page);
-        // 只篩標籤（無關鍵字）時 loadFilteredCards 不回填
+        ({ filteredTotal, hasMore, nextOffset } = loaded);
+        page = await fetchSummaryCardsByIds(ctx, loaded.pageIds);
+        // 只篩標籤（無關鍵字）時 loadFilteredPage 不回填
         // 索引；本頁摘要要帶索引文字，補齊本頁舊列。
         await ensureSearchIndex(ctx, page);
       }

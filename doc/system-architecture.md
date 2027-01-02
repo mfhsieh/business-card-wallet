@@ -71,7 +71,8 @@ flowchart TB
 | 模組 | 職責 |
 | --- | --- |
 | `App.tsx` | 主畫面與導覽：清單（「全部／常用／新增／標籤」橫向捲動篩選列，單選互斥；「新增」不限張數、依新到舊，該模式收起筆劃索引；捲動箭頭僅滑鼠／桌機顯示，手機靠滑動；筆劃分組、搜尋）、詳細資料（滑動翻卡、已選標籤、背景、分享）、設定（字級、日／夜、備份、版本更新、授權條款、診斷紀錄；CC 膠囊徽章隨日夜切換底色） |
-| `BottomNav.tsx` / `browserShell.ts` | 底部三大功能導覽列呈現（名片夾／掃描／手動新增，掃描鈕依使用中狀態變色、連拍佇列計數徽章，切換邏輯留 `App.tsx` 以 callback 傳入）；手機瀏覽器開啟 Muse 網頁版時偵測殼層底部導覽列並預留底部空間（瀏覽器分頁 62px、主畫面開啟 96px），底部工具列、燈箱工具列與對話框不被遮住（App 內、桌機與直接開啟不受影響，主機日後正確回報底欄高度時自動停用推估） |
+| `LicenseIcons.tsx` / `tagScrollRow.ts` | 設定頁授權區塊圖示（GitHub／CC／BY／NC／SA 原文 SVG，顏色隨銅色系統）；標籤篩選列箭頭判定（僅滑鼠裝置）與點選半露標籤時只捲動標籤列本身 |
+| `BottomNav.tsx` / `browserShell.ts` | 底部三大功能導覽列呈現（名片夾／掃描／手動新增，掃描鈕依使用中狀態變色、連拍佇列計數徽章，切換邏輯留 `App.tsx` 以 callback 傳入）；手機瀏覽器（含 Android Firefox）開啟 Muse 網頁版時偵測殼層底部導覽列並預留底部空間（瀏覽器分頁 62px、主畫面開啟 96px），底部工具列、燈箱工具列與對話框不被遮住（App 內、桌機與直接開啟不受影響；主機回報達該開啟方式所需預留時自動停用推估，改由主機值主導） |
 | `CardForm.tsx` / `EntryList.tsx` | 手動新增／辨識確認／編輯共用表單（標籤區含預設例示七項、已用標籤與自訂輸入，並有「建議產業標籤」按鈕）；電話、Email 等多值欄位編輯 |
 | `imageCorrection.ts` / `CropEditor.tsx` | 名片邊界偵測、透視校正、自動方向與傾斜校正、四角手動微調、影像強化 |
 | `scanQueue.ts` | 連拍佇列：拍完立即入列，背景依序裁切、辨識、存檔，存檔後釋放影像，未完成上限 200 張且總容量 256 MB、單張逾時標失敗續跑（處理中頁面須保持開啟，關頁前攔截提醒） |
@@ -110,7 +111,7 @@ flowchart TB
 - `backgroundText.ts` / `researchLifecycle.ts`：背景文字整理、引用對齊、查無不覆蓋既有紀錄、深入查詢 60 分鐘視窗與條件式寫回（防舊結果覆蓋）。
 - `cardPhoto.ts` / `thumbnail.ts` / `enhanceExisting.ts`：透視 warp、影像強化、192px 縮圖、warp 重建比對（月備份瘦身判定）。
 - `monthlyBackup.ts`：補跑判斷、zip 打包（`data.json` 與 `contacts.vcf` 壓縮、照片不重新編碼）、串流分卷規劃（`BackupVolumePlanner` 為唯一分卷規則，逐卷打包釋放記憶體）、瘦身計畫與快取、SHA-256、保留最近三期備份。
-- `importSanitize.ts` / `importIdentity.ts` / `cardSchema.ts` / `cardQuery.ts` / `pagination.ts`：匯入清理（含多標籤清理）與欄位上限、匯入重複判定身分鍵（整卡比對，同人不同名片照常匯入）、共用 schema 與權限檢查、搜尋（範圍含標籤）與分頁；搜尋／標籤篩選與匯入既有名片判定只讀窄欄位（id／標籤／預存索引文字、身分鍵與補齊所需欄位），分頁後才取該頁完整列，不全表全欄位讀取。
+- `importSanitize.ts` / `importIdentity.ts` / `cardSchema.ts` / `cardQuery.ts` / `pagination.ts`：匯入清理（含多標籤清理）與欄位上限、匯入重複判定身分鍵（整卡比對，同人不同名片照常匯入）、共用 schema 與權限檢查、搜尋（範圍含標籤）與分頁；搜尋／標籤篩選先以 SQL 子字串預篩候選列、只讀候選列窄欄位（id／標籤／預存索引文字）精確複核後分頁（無篩選時 SQL 直接分頁取 id，索引版本不符時改全表窄欄位讀取並回填），匯入既有名片判定只讀身分鍵與補齊所需欄位，皆不全表全欄位讀取，分頁後才取該頁完整列。
 - `tags.ts` / `tagging.ts` / `suggestTags.ts`：預設例示標籤（常用、客戶、廠商、夥伴、同事、朋友、其他）與產業標籤定義、批次貼標、產業標籤建議邏輯。
 - `vcardCore.ts` / `zipWriter.ts` / `textBytes.ts` / `batchBudget.ts`：用戶端與伺服器共用的 vCard 組字與 zip 寫入核心、UTF-8 位元組估算、批次作業時間預算（逾時回報剩餘量可續跑）。
 - `updateCheck.ts`：內埋目前 commit 版號，與 repo 最新 commit 比對，判斷變更是否僅為 `.md` 文件；進入空間後背景檢查，程式新版才提醒。
@@ -147,7 +148,7 @@ migrations 為 `drizzle/0001_baseline.sql`、`drizzle/0002_photo_pending_import.
 - 單人自用空間：名片、照片、備份與署名只存於擁有者自己的 Space，本 repo 不含任何名片資料、照片或備份。
 - `assertOwner` 拒絕已驗證的非擁有者檢視者；無 viewer 身分的呼叫（擁有者 agent、月備份排程、背景查詢寫回）為刻意保留的內部通道，強制要求已驗證 viewer 會使這些功能失效。此為單人自用前提下的既定取捨，若要開放多人使用，須先改為強制身分驗證。
 - 背景查詢只送姓名／公司／職稱；追蹤信署名不寫入名片與備份。
-- 匯入資料經清理與欄位上限檢查；備份 zip 的 local／central 檔名不一致視為損壞、不讀入；外部連結僅接受安全的 `https` 網址，vCard／QR 匯出的 URL 含空白或控制字元時整行略過（名片與備份資料仍完整保留）。
+- 匯入資料經清理與欄位上限檢查；備份 zip 的 local／central 檔名不一致視為損壞、不讀入，巢狀 zip 的 stored 條目分塊驗證大小與 CRC-32、損壞即報錯不誤讀；外部連結僅接受安全的 `https` 網址，vCard／QR 匯出的 URL 只接受 http／https（無 scheme 補 `https://`），其他 scheme 或含空白、控制字元時整行略過（名片與備份資料仍完整保留）。
 - 照片存檔、匯入與備份打包時剝除 EXIF/GPS（保留方向標籤）。
 - 版本更新只比對 commit 版號，不送出任何名片資料；空間不直接更新，使用者複製指令到對話窗才進行。
 
