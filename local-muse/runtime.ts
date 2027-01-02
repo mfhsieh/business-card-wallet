@@ -223,7 +223,10 @@ const runSyncBatch = sqlite.transaction((statements: ReadonlyArray<any>) => {
     // _prepare().execute() inside sqlite.transaction() never yields to the
     // event loop, so concurrent non-batch writes cannot interleave into this tx.
     if (typeof stmt?._prepare === "function") {
-      results.push(stmt._prepare().execute());
+      const execResult = stmt._prepare().execute();
+      results.push(
+        typeof execResult?.sync === "function" ? execResult.sync() : execResult,
+      );
     } else if (typeof stmt?.all === "function") {
       results.push(stmt.all());
     } else if (typeof stmt?.run === "function") {
