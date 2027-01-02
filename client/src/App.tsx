@@ -2311,7 +2311,11 @@ export function App() {
   // the ref, so starting another query never resets the timer and
   // delays the ones already running.
   const researchPollingRef = useRef<Set<number>>(new Set());
+  const hasPendingResearch = Object.values(deepResearches).some(
+    (entry) => entry.phase === "pending",
+  );
   useEffect(() => {
+    if (!hasPendingResearch) return;
     const timer = window.setInterval(() => {
       const now = Date.now();
       for (const entry of Object.values(deepResearchesRef.current)) {
@@ -2447,9 +2451,10 @@ export function App() {
       }
     }, 15000);
     return () => window.clearInterval(timer);
-    // Mount-only; the tick reads refs (tracked set, nav, screen).
+    // Only run the 15s poll timer while at least one query is pending;
+    // the tick reads refs (tracked set, nav, screen).
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [hasPendingResearch]);
 
   // Resume tracking every query that was already running when
   // this page load started (the phone recreated the webview onto
@@ -5352,18 +5357,24 @@ export function App() {
     const url = URL.createObjectURL(new Blob([text], { type: "image/svg+xml" }));
     const img = new Image();
     img.onload = () => {
-      const canvas = document.createElement("canvas");
-      canvas.width = 640;
-      canvas.height = 640;
-      const ctx2d = canvas.getContext("2d");
-      if (!ctx2d) return;
-      ctx2d.fillStyle = "#ffffff";
-      ctx2d.fillRect(0, 0, 640, 640);
-      ctx2d.drawImage(img, 0, 0, 640, 640);
+      try {
+        const canvas = document.createElement("canvas");
+        canvas.width = 640;
+        canvas.height = 640;
+        const ctx2d = canvas.getContext("2d");
+        if (!ctx2d) return;
+        ctx2d.fillStyle = "#ffffff";
+        ctx2d.fillRect(0, 0, 640, 640);
+        ctx2d.drawImage(img, 0, 0, 640, 640);
+        canvas.toBlob((blob) => {
+          if (blob) onReady(blob);
+        }, "image/png");
+      } finally {
+        URL.revokeObjectURL(url);
+      }
+    };
+    img.onerror = () => {
       URL.revokeObjectURL(url);
-      canvas.toBlob((blob) => {
-        if (blob) onReady(blob);
-      }, "image/png");
     };
     img.src = url;
   }
@@ -8022,6 +8033,7 @@ export function App() {
   const editView = view !== "edit" ? null : (
     <>
     <CardForm
+      key={`form-${cardId ?? "new"}-${formMode}`}
       mode={formMode}
       onBack={
         formBackTarget === null

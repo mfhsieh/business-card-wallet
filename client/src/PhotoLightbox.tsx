@@ -8,6 +8,7 @@
 
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type WheelEvent as ReactWheelEvent } from "react";
 import { Maximize, X, ZoomIn, ZoomOut } from "lucide-react";
+import { nextTrapFocusIndex } from "./focusTrap";
 
 export const LIGHTBOX_MIN_SCALE = 1;
 export const LIGHTBOX_MAX_SCALE = 6;
@@ -118,8 +119,45 @@ export function PhotoLightbox({
   };
 
   useEffect(() => {
+    const previouslyFocused =
+      document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
+    const container = containerRef.current;
+    const focusables = () =>
+      container
+        ? Array.from(
+            container.querySelectorAll<HTMLElement>(
+              'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+            ),
+          )
+        : [];
+    const initial = focusables()[0] ?? container;
+    initial?.focus();
+
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape") {
+        onClose();
+        return;
+      }
+      if (e.key === "Tab") {
+        const items = focusables();
+        if (items.length === 0) {
+          e.preventDefault();
+          container?.focus();
+          return;
+        }
+        const current = document.activeElement as HTMLElement | null;
+        const nextIdx = nextTrapFocusIndex(
+          items.length,
+          current ? items.indexOf(current) : -1,
+          e.shiftKey,
+        );
+        if (nextIdx >= 0) {
+          e.preventDefault();
+          items[nextIdx]?.focus();
+        }
+      }
     };
     window.addEventListener("keydown", onKey);
     const prevOverflow = document.body.style.overflow;
@@ -127,6 +165,7 @@ export function PhotoLightbox({
     return () => {
       window.removeEventListener("keydown", onKey);
       document.body.style.overflow = prevOverflow;
+      previouslyFocused?.focus();
     };
   }, [onClose]);
 
@@ -281,7 +320,8 @@ export function PhotoLightbox({
       role="dialog"
       aria-modal="true"
       aria-label="名片照片放大檢視"
-      className="fixed inset-0 z-50 flex items-center justify-center overflow-hidden bg-black/92"
+      tabIndex={-1}
+      className="fixed inset-0 z-50 flex items-center justify-center overflow-hidden bg-black/92 outline-none"
       style={{ touchAction: "none" }}
       onWheel={onWheel}
       onPointerDown={onPointerDown}

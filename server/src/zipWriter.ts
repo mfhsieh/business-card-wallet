@@ -121,22 +121,37 @@ export function prepareZipEntries(
     throw new Error("名片數量過多，無法打包成單一備份檔案。");
   }
   const seenNames = new Set<string>();
+  const encoder = new TextEncoder();
+  const encodedNames = new Map<string, Uint8Array>();
   for (const entry of entries) {
+    if (
+      !entry.name ||
+      entry.name.startsWith("/") ||
+      entry.name.includes("\\") ||
+      entry.name.includes("\0") ||
+      entry.name.split("/").some((part) => part === "..")
+    ) {
+      throw new Error(`備份打包時檔名不合法（${entry.name}）。`);
+    }
+    const nameBytes = encoder.encode(entry.name);
+    if (nameBytes.length > 0xffff) {
+      throw new Error(`備份打包時檔名過長（${entry.name}）。`);
+    }
     if (seenNames.has(entry.name)) {
       throw new Error(`備份打包時檔名重複（${entry.name}），請再試一次。`);
     }
     seenNames.add(entry.name);
+    encodedNames.set(entry.name, nameBytes);
     if (entry.data.length > 0xffffffff) {
       throw new Error("備份檔案過大，無法打包。");
     }
   }
-  const encoder = new TextEncoder();
   return entries.map((entry) => {
     const compressed = deflated.get(entry.name);
     const useDeflate =
       compressed !== undefined && compressed.length < entry.data.length;
     return {
-      nameBytes: encoder.encode(entry.name),
+      nameBytes: encodedNames.get(entry.name)!,
       method: useDeflate ? (8 as const) : (0 as const),
       crc: crc32(entry.data),
       size: entry.data.length,
@@ -155,6 +170,9 @@ function writeZipEntries(
     (sum, entry) => sum + 30 + entry.nameBytes.length + entry.stored.length,
     0,
   );
+  if (localSize > 0xffffffff) {
+    throw new Error("備份檔案超過 ZIP 32 位元大小上限，無法打包。");
+  }
   const centralSize = encoded.reduce(
     (sum, entry) => sum + 46 + entry.nameBytes.length,
     0,

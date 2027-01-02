@@ -198,24 +198,32 @@ export function validatePhotoBytes(bytes: Uint8Array): PhotoType | null {
 // （orientation ≠ 1）以只含方向標籤的最小 APP1 保留，
 // 避免剝除後照片方向改變。GPS／拍攝時間／裝置資訊一律
 // 不保留。無法解析時原樣回傳（驗證已在存入前把關）。
-function jpegOrientation(bytes: Uint8Array): number {
+export function jpegOrientation(bytes: Uint8Array): number {
+  if (bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) return 1;
   let pos = 2;
-  while (pos + 4 <= bytes.length) {
+  while (pos + 2 <= bytes.length) {
     if (bytes[pos] !== 0xff) return 1;
-    const marker = bytes[pos + 1] ?? 0;
+    // ITU-T T.81 allows one or more 0xFF fill bytes before any marker.
+    while (pos < bytes.length && bytes[pos] === 0xff) pos++;
+    if (pos >= bytes.length) return 1;
+    const marker = bytes[pos] ?? 0;
+    pos++;
+    if (marker === 0x00) continue;
     if (marker === 0xda || marker === 0xd9) return 1;
-    const length = ((bytes[pos + 2] ?? 0) << 8) | (bytes[pos + 3] ?? 0);
-    if (length < 2 || pos + 2 + length > bytes.length) return 1;
+    if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) continue;
+    if (pos + 2 > bytes.length) return 1;
+    const length = ((bytes[pos] ?? 0) << 8) | (bytes[pos + 1] ?? 0);
+    if (length < 2 || pos + length > bytes.length) return 1;
     if (
       marker === 0xe1 &&
       length >= 8 &&
-      bytes[pos + 4] === 0x45 &&
-      bytes[pos + 5] === 0x78 &&
-      bytes[pos + 6] === 0x69 &&
-      bytes[pos + 7] === 0x66
+      bytes[pos + 2] === 0x45 &&
+      bytes[pos + 3] === 0x78 &&
+      bytes[pos + 4] === 0x69 &&
+      bytes[pos + 5] === 0x66
     ) {
-      const tiff = pos + 10;
-      const end = pos + 2 + length;
+      const tiff = pos + 8;
+      const end = pos + length;
       if (tiff + 8 > end) return 1;
       const little = bytes[tiff] === 0x49 && bytes[tiff + 1] === 0x49;
       const big = bytes[tiff] === 0x4d && bytes[tiff + 1] === 0x4d;
@@ -238,7 +246,7 @@ function jpegOrientation(bytes: Uint8Array): number {
             0;
       if (u16(tiff + 2) !== 42) return 1;
       const ifd = tiff + u32(tiff + 4);
-      if (ifd + 2 > end) return 1;
+      if (ifd < tiff || ifd + 2 > end) return 1;
       const entries = u16(ifd);
       for (let i = 0; i < entries; i++) {
         const entry = ifd + 2 + i * 12;
@@ -250,7 +258,7 @@ function jpegOrientation(bytes: Uint8Array): number {
       }
       return 1;
     }
-    pos += 2 + length;
+    pos += length;
   }
   return 1;
 }
@@ -272,39 +280,62 @@ export function stripPhotoMetadata(bytes: Uint8Array): Uint8Array {
   if (bytes[0] === 0xff && bytes[1] === 0xd8) {
     const orientation = jpegOrientation(bytes);
     const parts: Uint8Array[] = [bytes.subarray(0, 2)];
-    if (orientation !== 1) parts.push(minimalOrientationApp1(orientation));
+    let orientationInserted = orientation === 1;
     let pos = 2;
     let changed = orientation !== 1;
-    while (pos + 4 <= bytes.length) {
-      if (bytes[pos] !== 0xff) return bytes;
-      const marker = bytes[pos + 1] ?? 0;
+    const ensureOrientationInserted = () => {
+      if (!orientationInserted) {
+        parts.push(minimalOrientationApp1(orientation));
+        orientationInserted = true;
+      }
+    };
+    while (pos + 2 <= bytes.length) {
+      if (bytes[pos] !== 0xff) {
+        throw new Error("照片結構異常，無法安全移除中繼資料。");
+      }
+      const markerStart = pos;
+      while (pos < bytes.length && bytes[pos] === 0xff) pos++;
+      if (pos >= bytes.length) {
+        throw new Error("照片結構異常，無法安全移除中繼資料。");
+      }
+      const marker = bytes[pos] ?? 0;
+      const markerPos = pos - 1;
+      pos++;
+      if (marker === 0x00) continue;
+      if (markerPos > markerStart) changed = true;
       if (marker === 0xda) {
+        ensureOrientationInserted();
         // SOS 起的 entropy 資料整段保留至檔尾。
-        parts.push(bytes.subarray(pos));
+        parts.push(bytes.subarray(markerPos));
         pos = bytes.length;
         break;
       }
       if (marker === 0xd9) {
-        parts.push(bytes.subarray(pos, pos + 2));
-        pos += 2;
+        ensureOrientationInserted();
+        parts.push(bytes.subarray(markerPos, markerPos + 2));
         break;
       }
       if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
-        parts.push(bytes.subarray(pos, pos + 2));
-        pos += 2;
+        parts.push(bytes.subarray(markerPos, markerPos + 2));
         continue;
       }
-      const length = ((bytes[pos + 2] ?? 0) << 8) | (bytes[pos + 3] ?? 0);
-      if (length < 2 || pos + 2 + length > bytes.length) return bytes;
+      if (pos + 2 > bytes.length) {
+        throw new Error("照片結構異常，無法安全移除中繼資料。");
+      }
+      const length = ((bytes[pos] ?? 0) << 8) | (bytes[pos + 1] ?? 0);
+      if (length < 2 || pos + length > bytes.length) {
+        throw new Error("照片結構異常，無法安全移除中繼資料。");
+      }
       // 白名單：APP0 只留 JFIF（JFXX 縮圖剝除）、APP2 只留
       // ICC_PROFILE、APP14 只留 Adobe；其餘 APPn 與 COM
       // 全剝。量化表／SOF／DHT 等非 APP 段原樣保留。
-      const seg = bytes.subarray(pos + 4, pos + 2 + length);
+      const seg = bytes.subarray(pos + 2, pos + length);
       const startsWith = (text: string) =>
         seg.length >= text.length &&
         [...text].every((ch, i) => seg[i] === ch.charCodeAt(0));
+      const isJfifApp0 = marker === 0xe0 && startsWith("JFIF\0");
       const keepApp =
-        (marker === 0xe0 && startsWith("JFIF\0")) ||
+        isJfifApp0 ||
         (marker === 0xe2 && startsWith("ICC_PROFILE\0")) ||
         (marker === 0xee && startsWith("Adobe"));
       const isAppOrCom =
@@ -312,10 +343,13 @@ export function stripPhotoMetadata(bytes: Uint8Array): Uint8Array {
       if (isAppOrCom && !keepApp) {
         changed = true;
       } else {
-        parts.push(bytes.subarray(pos, pos + 2 + length));
+        if (!isJfifApp0) ensureOrientationInserted();
+        parts.push(bytes.subarray(markerPos, pos + length));
+        if (isJfifApp0) ensureOrientationInserted();
       }
-      pos += 2 + length;
+      pos += length;
     }
+    ensureOrientationInserted();
     if (pos < bytes.length) parts.push(bytes.subarray(pos));
     if (!changed) return bytes;
     const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));

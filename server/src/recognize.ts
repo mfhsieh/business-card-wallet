@@ -165,6 +165,7 @@ export async function recognizeCardImage(
   };
   normalizeCityName(addressFill);
   let note = recognized.note;
+  let contradicted = false;
   const postalHit = postalDistrict(addressFill.postalCode);
   if (postalHit && addressFill.district.trim()) {
     const contradicts =
@@ -173,6 +174,7 @@ export async function recognizeCardImage(
       (postalHit[1] !== "" &&
         !samePlaceName(addressFill.district, postalHit[1]));
     if (contradicts) {
+      contradicted = true;
       addressFill.district = "";
       note = [
         note.trim(),
@@ -182,7 +184,7 @@ export async function recognizeCardImage(
         .join(" ");
     }
   }
-  fillDistrictFromPostal(addressFill);
+  if (!contradicted) fillDistrictFromPostal(addressFill);
   normalizeCityName(addressFill);
   fillPostalCodeFromCityDistrict(addressFill);
   const english = /[,，]/.test(recognized.nameEn)

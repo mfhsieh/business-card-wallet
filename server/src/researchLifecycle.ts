@@ -67,6 +67,9 @@ export function isSupersededWrite(
 ): boolean {
   if (!attemptStartedAt || !rowStartedAt) return false;
   const attempt = Date.parse(attemptStartedAt);
-  if (!Number.isFinite(attempt)) return false;
+  // Fail-closed: if a caller sent an unparseable attemptStartedAt while
+  // a recorded start exists, treat the write as superseded rather than
+  // risking overwriting a newer research state.
+  if (!Number.isFinite(attempt)) return true;
   return rowStartedAt.getTime() > attempt;
 }

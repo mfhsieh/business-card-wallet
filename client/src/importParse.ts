@@ -929,7 +929,14 @@ export class BackupJsonStreamParser {
         this.inString = true;
         this.escaped = false;
         if (this.phase === "seek-cards" && this.depth === 1) {
-          this.stringBuf = '"';
+          if (this.awaitingCardsValue) {
+            // A string value after "cards": cannot be the cards array;
+            // reset and skip buffering non-key strings.
+            this.awaitingCardsValue = false;
+            this.stringBuf = "";
+          } else {
+            this.stringBuf = '"';
+          }
         }
         if (this.phase === "in-cards" && !this.elementStarted) {
           flushSegment(i);
