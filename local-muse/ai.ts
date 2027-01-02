@@ -246,7 +246,11 @@ export async function aiWebSearch(
     60_000,
   );
 
-  const results = extractGroundedResults(payload, 10);
+  const rawMax =
+    typeof opts?.max_results === "number" && Number.isFinite(opts.max_results)
+      ? Math.max(1, Math.min(20, Math.floor(opts.max_results)))
+      : 10;
+  const results = extractGroundedResults(payload, rawMax);
   return { content: { results } };
 }
 
@@ -273,8 +277,11 @@ function extractCardIdFromPrompt(prompt: string): number | null {
 }
 
 function extractAttemptStartedAt(prompt: string): string | undefined {
-  const m = prompt.match(/attemptStartedAt\s*帶入「([^」]+)」/);
-  return m?.[1]?.trim() || undefined;
+  // Match the last occurrence so untrusted card JSON earlier in the prompt
+  // cannot spoof the trailing attemptStartedAt instruction.
+  const matches = [...prompt.matchAll(/attemptStartedAt\s*帶入「([^」]+)」/g)];
+  const last = matches[matches.length - 1];
+  return last?.[1]?.trim() || undefined;
 }
 
 async function runDeepResearchTask(
@@ -350,14 +357,9 @@ async function runDeepResearchTask(
     });
     console.log(`[local-muse/agent] 已寫回名片 #${cardId} 背景深入查詢結果。`);
   } catch (err) {
+    // Do not overwrite the card with a fake "查無公開資料" on transient API
+    // failure; let researchLifecycle's timeout/retryable-failure flow handle it.
     console.error(`[local-muse/agent] 名片 #${cardId} 深入查詢失敗：`, err);
-    await invokeAction("saveBackgroundResearch", {
-      id: cardId,
-      background:
-        "人物\n查無這位聯絡人的公開資料。\n\n公司\n查無這家公司的公開資料。",
-      sources: [],
-      ...(attemptStartedAt ? { attemptStartedAt } : {}),
-    }).catch(() => undefined);
   }
 }
 

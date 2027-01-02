@@ -27,7 +27,7 @@
     "build:server": "cd server && bun build ./src/actions.ts --target=bun --outfile=./dist/actions.js",
     "dev": "bun run build && bun ./local-muse/runtime.ts",
     "start": "bun ./local-muse/runtime.ts",
-    "typecheck": "bun x tsc --noEmit -p client/tsconfig.json && bun x tsc --noEmit -p server/tsconfig.json",
+    "typecheck": "bun x tsc --noEmit -p client/tsconfig.json && bun x tsc --noEmit -p server/tsconfig.json && bun x tsc --noEmit -p local-muse/tsconfig.json",
     "test": "bun test tests/"
   },
   "type": "module",

@@ -93,7 +93,8 @@ function extractFieldProps(schema: any): any {
 
 // Executed as a Bun macro at bundle time (`with { type: "macro" }`).
 export function actionFields<T extends ActionsModule>(): ActionFieldsMap<T> {
-  const actionsPath = `${process.cwd()}/server/src/actions.ts`;
+  const rootDir = new URL("../..", import.meta.url).pathname;
+  const actionsPath = `${rootDir}server/src/actions.ts`;
   const req = createRequire(import.meta.url);
   const mod = req(actionsPath) as { Actions?: ActionsModule };
   const actions = mod.Actions ?? {};

@@ -132,6 +132,14 @@ export async function mockInferenceComplete<T>(
     });
   }
 
+  // 5. 產業標籤建議 (suggestIndustryTags)
+  if (keys.has("tags") && keys.has("reason")) {
+    return opts.schema.parse({
+      tags: ["科技業"],
+      reason: "（本機 Mock AI）依公司與職稱資訊模擬建議科技業標籤。",
+    });
+  }
+
   throw new Error(
     `[mockAi] 尚未支援的 inference schema：${[...keys].join(", ") || "(unknown)"}`,
   );

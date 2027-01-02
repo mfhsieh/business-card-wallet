@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { resolve } from "node:path";
 
 export async function buildClient() {
-  const rootDir = process.cwd();
+  const rootDir = resolve(import.meta.dir, "../..");
   const entry = resolve(rootDir, "client/index.html");
   const outdir = resolve(rootDir, "client/dist");
 
@@ -11,20 +11,22 @@ export async function buildClient() {
   }
   mkdirSync(outdir, { recursive: true });
 
-  const tailwindMod = await import("bun-plugin-tailwind").catch(() => null);
+  const tailwindMod = await import("bun-plugin-tailwind").catch((err) => {
+    console.warn("[space-sdk/build] 無法載入 bun-plugin-tailwind，樣式可能不完整：", err);
+    return null;
+  });
   const plugins = tailwindMod?.default ? [tailwindMod.default] : [];
+  const nodeEnv = process.env.NODE_ENV || "production";
 
   const result = await Bun.build({
     entrypoints: [entry],
     outdir,
     target: "browser",
-    minify: process.env.NODE_ENV === "production",
+    minify: nodeEnv === "production",
     sourcemap: "linked",
     plugins,
     define: {
-      "process.env.NODE_ENV": JSON.stringify(
-        process.env.NODE_ENV || "production",
-      ),
+      "process.env.NODE_ENV": JSON.stringify(nodeEnv),
     },
   });
 
