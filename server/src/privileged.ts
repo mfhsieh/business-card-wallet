@@ -105,6 +105,9 @@ function findObjectFile(
     const objectPath = /^[0-9a-f]{64}$/.test(indexedId)
       ? join(objectsDir, indexedId.slice(0, 2), indexedId)
       : join(objectsDir, blobKey);
+    if (!existsSync(objectPath)) {
+      throw new Error("找不到檔案。");
+    }
     return { objectPath, contentType: row.content_type };
   } finally {
     db.close();
@@ -124,16 +127,22 @@ export const privilegedHandlers = definePrivilegedHandlers(privileged, {
       throw new Error("不支援的名片照片位置。");
     }
     let found: { objectPath: string; contentType: string | null };
+    let size: number;
+    let bytes: Buffer;
     try {
       found = findObjectFile(args.spaceDir, args.blobKey);
+      size = statSync(found.objectPath).size;
     } catch {
       throw new Error("找不到這張名片的照片檔案。");
     }
-    const size = statSync(found.objectPath).size;
     if (size > MAX_PHOTO_BYTES) {
       throw new Error("名片照片檔案過大，無法重新辨識。");
     }
-    const bytes = readFileSync(found.objectPath);
+    try {
+      bytes = readFileSync(found.objectPath);
+    } catch {
+      throw new Error("讀取這張名片的照片檔案失敗。");
+    }
     return {
       dataBase64: bytes.toString("base64"),
       contentType:
@@ -184,26 +193,31 @@ export const privilegedHandlers = definePrivilegedHandlers(privileged, {
       throw new Error("不支援的月備份位置。");
     }
     let found: { objectPath: string; contentType: string | null };
+    let totalBytes: number;
     try {
       found = findObjectFile(args.spaceDir, args.blobKey);
+      totalBytes = statSync(found.objectPath).size;
     } catch {
       throw new Error("找不到這份月備份檔案。");
     }
-    const totalBytes = statSync(found.objectPath).size;
     if (args.offset >= totalBytes) {
       return { dataBase64: "", totalBytes };
     }
     const length = Math.min(args.length, totalBytes - args.offset);
     const buffer = Buffer.alloc(length);
-    const fd = openSync(found.objectPath, "r");
     try {
-      const read = readSync(fd, buffer, 0, length, args.offset);
-      return {
-        dataBase64: buffer.subarray(0, read).toString("base64"),
-        totalBytes,
-      };
-    } finally {
-      closeSync(fd);
+      const fd = openSync(found.objectPath, "r");
+      try {
+        const read = readSync(fd, buffer, 0, length, args.offset);
+        return {
+          dataBase64: buffer.subarray(0, read).toString("base64"),
+          totalBytes,
+        };
+      } finally {
+        closeSync(fd);
+      }
+    } catch {
+      throw new Error("讀取月備份檔案失敗。");
     }
   },
 });

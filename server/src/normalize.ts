@@ -137,12 +137,13 @@ function floorRoomKey(token: string): string {
     .replace(/^ste\.?/, "suite")
     .replace(/^rm\.?/, "room")
     .replace(/f$/, "樓")
+    .replace(/[零一二三四五六七八九十百]+(?=樓|室)/g, (match) =>
+      String(chineseNumeralValue(match)),
+    )
     .replace(/^地下(\d+)樓$/, "b$1")
     .replace(/^b(\d+)樓$/, "b$1")
     .replace(/之(\d+)室$/, "之$1");
-  return key.replace(/[零一二三四五六七八九十百]+(?=樓|室)/g, (match) =>
-    String(chineseNumeralValue(match)),
-  );
+  return key;
 }
 
 // Floor/room keys already present after the house number (a road
@@ -895,7 +896,7 @@ function postalCodeForCityDistrict(
   if (!city.trim() || !district.trim()) return null;
   return (
     POSTAL_CODE_BY_CITY_DISTRICT.get(
-      `${normalizeTaiwanCityName(city)}|${district.trim()}`,
+      `${normalizeTaiwanCityName(city)}|${normalizeTaiChar(district.trim())}`,
     ) ?? null
   );
 }

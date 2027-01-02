@@ -84,8 +84,18 @@ export function CropEditor(props: {
         ref={containerRef}
         className="relative mt-4 touch-none select-none rounded-xl border border-[var(--border)] bg-[var(--bg)]"
         onPointerMove={(e) => moveCorner(e.clientX, e.clientY)}
-        onPointerUp={() => { dragIndex.current = null; }}
-        onPointerCancel={() => { dragIndex.current = null; }}
+        onPointerUp={(e) => {
+          dragIndex.current = null;
+          if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
+            e.currentTarget.releasePointerCapture(e.pointerId);
+          }
+        }}
+        onPointerCancel={(e) => {
+          dragIndex.current = null;
+          if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
+            e.currentTarget.releasePointerCapture(e.pointerId);
+          }
+        }}
       >
         <img src={props.imageUrl} alt="原圖（調整裁切範圍）" className="block w-full rounded-[11px]" draggable={false} />
         <svg
@@ -112,6 +122,11 @@ export function CropEditor(props: {
             onPointerDown={(e) => {
               e.preventDefault();
               dragIndex.current = index;
+              try {
+                containerRef.current?.setPointerCapture?.(e.pointerId);
+              } catch {
+                // Ignore synthetic or non-capturable pointer events.
+              }
               moveCorner(e.clientX, e.clientY);
             }}
           >

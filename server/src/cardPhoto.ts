@@ -141,8 +141,9 @@ export function enhanceCardRgba(
   height: number,
 ): Uint8ClampedArray {
   const total = width * height;
-  const out = new Uint8ClampedArray(data);
-  if (width < 8 || height < 8 || data.length < total * 4) return out;
+  if (width < 8 || height < 8 || data.length < total * 4) {
+    return new Uint8ClampedArray(data);
+  }
 
   // Sampled statistics (~200k samples is plenty for percentiles and
   // paper colour, and keeps this fast on a phone).
@@ -169,7 +170,7 @@ export function enhanceCardRgba(
       neutralB += b;
     }
   }
-  if (samples === 0) return out;
+  if (samples === 0) return new Uint8ClampedArray(data);
 
   let gainR = 1;
   let gainG = 1;
@@ -234,6 +235,7 @@ export function enhanceCardRgba(
   }
 
   // Unsharp masking against a 3×3 Gaussian blur, edge-replicated.
+  const out = new Uint8ClampedArray(data.length);
   const amount = 0.32;
   const deadZone = 2;
   for (let y = 0; y < height; y++) {

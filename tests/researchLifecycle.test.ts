@@ -73,9 +73,9 @@ describe("superseded write-back", () => {
     expect(isSupersededWrite(ago(30 * 60_000), attempt)).toBe(false);
   });
 
-  test("manual saves (no attempt) are never superseded", () => {
+  test("manual saves (no attempt) are never superseded; malformed attempt fails closed", () => {
     expect(isSupersededWrite(ago(60_000), undefined)).toBe(false);
     expect(isSupersededWrite(null, attempt)).toBe(false);
-    expect(isSupersededWrite(ago(60_000), "not-a-date")).toBe(false);
+    expect(isSupersededWrite(ago(60_000), "not-a-date")).toBe(true);
   });
 });

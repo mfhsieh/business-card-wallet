@@ -18,7 +18,7 @@
 // backgroundText（背景引用）。本檔只留 action 定義與 handler。
 
 import { defineAction, z, type ActionsModule, type Ctx } from "@hatch/space-sdk";
-import { and, asc, desc, eq, isNull, lt, lte, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, lt, lte, or, sql, type SQL } from "drizzle-orm";
 import { privileged } from "@space/privileged";
 import * as schema from "./schema";
 import {
@@ -76,7 +76,6 @@ import {
   MONTHLY_SLIM_VERIFY_BUDGET_MS,
   monthKeyOf,
   monthlyBackupVolumeFilename,
-  nextMonthlyBackupId,
   parseSlimPlanCache,
   planSlimMonthlyPhotos,
   previousMonthParts,
@@ -392,7 +391,7 @@ export const Actions = {
                       : []),
                   ]
             ).map((p) => ({
-              type: p.type,
+              type: isTollFreePhone(p.value) ? ("service" as const) : p.type,
               value: toStoredPhoneNumber(p.value),
               ext: p.ext.trim(),
             }));
@@ -456,13 +455,42 @@ export const Actions = {
     response: z.object({ card: cardOut }),
     async handler(ctx, args) {
       assertOwner(ctx);
-      await expireStaleBackgroundResearch(ctx);
       const db = ctx.db<typeof schema>();
       const [row] = await db
         .select()
         .from(schema.cards)
         .where(eq(schema.cards.id, args.id));
       if (!row) throw new Error("找不到這張名片，可能已被刪除。");
+      if (
+        (row.backgroundResearchStatus === "searching" ||
+          row.backgroundResearchStatus === "pending") &&
+        isStaleResearch(
+          row.backgroundResearchStatus,
+          row.backgroundResearchStartedAt,
+          Date.now(),
+        )
+      ) {
+        const [expired] = await db
+          .update(schema.cards)
+          .set({ backgroundResearchStatus: "failed" })
+          .where(
+            and(
+              eq(schema.cards.id, row.id),
+              eq(
+                schema.cards.backgroundResearchStatus,
+                row.backgroundResearchStatus,
+              ),
+              row.backgroundResearchStartedAt
+                ? eq(
+                    schema.cards.backgroundResearchStartedAt,
+                    row.backgroundResearchStartedAt,
+                  )
+                : isNull(schema.cards.backgroundResearchStartedAt),
+            ),
+          )
+          .returning();
+        if (expired) return { card: await toCardOut(ctx, expired) };
+      }
       return { card: await toCardOut(ctx, row) };
     },
   }),
@@ -1731,6 +1759,7 @@ export const Actions = {
                     imageBlobKey: newImageKey,
                     thumbBlobKey: newThumbKey,
                     photoEnhanced: args.photoEnhanced ? 1 : 0,
+                    photoPending: 0,
                   }
                 : {}),
               ...(newOriginalKey
@@ -3844,6 +3873,12 @@ export const Actions = {
             schema.cards.backgroundResearchStartedAt,
         })
         .from(schema.cards)
+        .where(
+          inArray(schema.cards.backgroundResearchStatus, [
+            "pending",
+            "searching",
+          ]),
+        )
         .orderBy(asc(schema.cards.backgroundResearchStartedAt));
       const pending = rows.flatMap((r) => {
         if (
@@ -4661,13 +4696,8 @@ export const Actions = {
             continuationSpawned: false,
           };
         }
-        const idRows = await db
-          .select({ id: schema.monthlyBackups.id })
-          .from(schema.monthlyBackups);
-        let nextId = nextMonthlyBackupId(idRows.map((row) => row.id));
         const volumeCount = volumeMetas.length;
-        const newRows = volumeMetas.map((meta, i) => ({
-          id: nextId++,
+        const newValues = volumeMetas.map((meta, i) => ({
           monthKey,
           volumeIndex: i + 1,
           volumeCount,
@@ -4679,21 +4709,34 @@ export const Actions = {
           sha256: meta.sha256,
           createdAt: now,
         }));
+        const existingIds = existingRows.map((row) => row.id);
         const statements = [
-          ...(existingRows.length > 0
+          ...(existingIds.length > 0
             ? [
                 db
                   .delete(schema.monthlyBackups)
-                  .where(eq(schema.monthlyBackups.monthKey, monthKey)),
+                  .where(
+                    and(
+                      eq(schema.monthlyBackups.monthKey, monthKey),
+                      inArray(schema.monthlyBackups.id, existingIds),
+                    ),
+                  ),
               ]
             : []),
-          db.insert(schema.monthlyBackups).values(newRows),
+          db.insert(schema.monthlyBackups).values(newValues).returning(),
         ];
         const [firstStatement, ...restStatements] = statements;
-        if (firstStatement) {
-          await db.batch([firstStatement, ...restStatements] as never);
-        }
-        savedVolumes = newRows;
+        const batchResults = firstStatement
+          ? ((await db.batch([firstStatement, ...restStatements] as never)) as unknown[])
+          : [];
+        const inserted = batchResults[batchResults.length - 1];
+        savedVolumes = Array.isArray(inserted)
+          ? (inserted as MonthlyBackupRow[])
+          : await db
+              .select()
+              .from(schema.monthlyBackups)
+              .where(eq(schema.monthlyBackups.monthKey, monthKey))
+              .orderBy(asc(schema.monthlyBackups.volumeIndex));
         for (const row of existingRows) {
           await ctx.blobs.delete(row.blobKey).catch(() => undefined);
         }
@@ -4828,7 +4871,14 @@ export const Actions = {
       const db = ctx.db<typeof schema>();
       const deadline = Date.now() + MONTHLY_SLIM_PRIME_BUDGET_MS;
       const rows = await db
-        .select()
+        .select({
+          id: schema.cards.id,
+          originalImageBlobKey: schema.cards.originalImageBlobKey,
+          imageBlobKey: schema.cards.imageBlobKey,
+          cropQuad: schema.cards.cropQuad,
+          photoEnhanced: schema.cards.photoEnhanced,
+          slimPlanCache: schema.cards.slimPlanCache,
+        })
         .from(schema.cards)
         .orderBy(asc(schema.cards.id));
       // Only cards whose slim plan is not already cached for
@@ -4859,7 +4909,7 @@ export const Actions = {
       let verified = 0;
       let remaining = 0;
       const cacheWrites: Parameters<typeof writeSlimPlanCache>[1][] = [];
-      await mapWithConcurrency(candidates, 4, async (row) => {
+      await mapWithConcurrency(candidates, 2, async (row) => {
         if (Date.now() >= deadline) {
           remaining++;
           return;

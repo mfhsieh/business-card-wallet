@@ -195,7 +195,9 @@ export function telHref(value: string, ext = ""): string {
   // second review P2 href injection): letters, #, *, ; or ?
   // in a stored/imported number must not change dial semantics.
   const stored = toStoredPhoneNumber(value).replace(/[\s().-]/g, "");
-  const number = `${stored.startsWith("+") ? "+" : ""}${stored.replace(/\D/g, "")}`;
+  const digits = stored.replace(/\D/g, "");
+  if (!digits) return "";
+  const number = `${stored.startsWith("+") ? "+" : ""}${digits}`;
   const extension = ext.replace(/\D/g, "");
   return extension ? `tel:${number},,${extension}` : `tel:${number}`;
 }
@@ -206,7 +208,9 @@ export function telHref(value: string, ext = ""): string {
 // never show it, whatever the number looks like.
 export function smsHref(value: string): string {
   const stored = toStoredPhoneNumber(value).replace(/[\s().-]/g, "");
-  const number = `${stored.startsWith("+") ? "+" : ""}${stored.replace(/\D/g, "")}`;
+  const digits = stored.replace(/\D/g, "");
+  if (!digits) return "";
+  const number = `${stored.startsWith("+") ? "+" : ""}${digits}`;
   return `sms:${number}`;
 }
 

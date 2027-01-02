@@ -118,11 +118,11 @@ flowchart TB
 
 ## 5. 資料模型（SQLite + Drizzle）
 
-migrations 為 `drizzle/0001_baseline.sql`、`drizzle/0002_photo_pending_import.sql`（照片延後匯入的 `photo_pending` 欄位）、`drizzle/0003_monthly_backup_volumes.sql`（月備份分卷）與 `drizzle/0004_stored_search_index.sql`（預存搜尋索引欄位，舊資料首次讀取時自動回填）。照片與備份檔案存 Blob，資料表只存 blob key。
+migrations 為 `drizzle/0001_baseline.sql`、`drizzle/0002_photo_pending_import.sql`（照片延後匯入的 `photo_pending` 欄位）、`drizzle/0003_monthly_backup_volumes.sql`（月備份分卷）、`drizzle/0004_stored_search_index.sql`（預存搜尋索引欄位，舊資料首次讀取時自動回填）與 `drizzle/0005_query_indexes.sql`（列表排序／背景研究狀態次要索引與月備份唯一索引對齊）。照片與備份檔案存 Blob，資料表只存 blob key。
 
 | 資料表 | 內容 |
 | --- | --- |
-| `cards`（53 欄） | vCard 3.0 對齊欄位：`FN`、`N` 五段＋英文姓／名、`ORG`／部門、職稱（中英）、統編、型別化 `TEL`／`FAX`／`EMAIL`／`URL`（JSON 陣列，含分機）、`ADR` 七段、`NOTE`、`CATEGORIES`；另含背景與來源、照片 blob key（顯示圖／原圖／縮圖）、裁切四角、強化標記、照片待補標記（`photo_pending`）、瘦身比對快取、版本與冪等鍵、時間戳記 |
+| `cards`（56 欄） | vCard 3.0 對齊欄位：`FN`、`N` 五段＋英文姓／名、`ORG`／部門、職稱（中英）、統編、型別化 `TEL`／`FAX`／`EMAIL`／`URL`（JSON 陣列，含分機）、`ADR` 七段、`NOTE`、`CATEGORIES`；另含背景與來源、照片 blob key（顯示圖／原圖／縮圖）、裁切四角、強化標記、照片待補標記（`photo_pending`）、瘦身比對快取、預存搜尋索引（`search_text`、`background_text`、`search_index_version`）、版本與冪等鍵、時間戳記 |
 | `monthly_backups` | 每期一至多卷：`month_key`＋卷次、blob key、檔名、張數、大小、照片缺漏數、SHA-256 |
 | `nav_state` | 單列：目前畫面、名片、詳細資料頁籤、捲動位置、診斷開關 |
 | `sender_profile` | 單列：追蹤信署名（姓名／公司／職稱）與逐欄歷史 |

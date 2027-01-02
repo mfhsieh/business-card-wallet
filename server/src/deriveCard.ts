@@ -101,11 +101,22 @@ export function splitName(full: string): { surname: string; givenName: string } 
   if (/\s/.test(name)) {
     // Western order ("John Smith"): last word is the surname.
     const parts = name.split(/\s+/);
-    if (/^[A-Za-z'’-]+$/.test(name.replace(/\s/g, "")) && parts.length > 1) {
+    const compact = name.replace(/\s+/g, "");
+    if (/^[A-Za-z'’-]+$/.test(compact) && parts.length > 1) {
       return {
         surname: parts[parts.length - 1] ?? "",
         givenName: parts.slice(0, -1).join(" "),
       };
+    }
+    // Space-separated CJK names printed across wide tracking (e.g. "王 小 明").
+    if (/^[\u4e00-\u9fff]+$/.test(compact) && compact.length >= 2) {
+      const compound = COMPOUND_SURNAMES.find(
+        (s) => compact.startsWith(s) && compact.length > s.length,
+      );
+      if (compound) {
+        return { surname: compound, givenName: compact.slice(compound.length) };
+      }
+      return { surname: compact.slice(0, 1), givenName: compact.slice(1) };
     }
     return { surname: "", givenName: "" };
   }
@@ -608,6 +619,9 @@ export function fillDistrictFromSameAddress(
   candidates: (AddressParts & { streetAddress: string })[],
 ): void {
   if (f.district.trim()) return;
+  // Require city or postalCode to be present so common Taiwanese street
+  // names (e.g. 中正路100號) never cross-match into the wrong city.
+  if (!f.city.trim() && !f.postalCode.trim()) return;
   const key = streetAddressKey(f.streetAddress);
   if (!key.includes("號")) return;
   const hit = postalDistrict(f.postalCode);

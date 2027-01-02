@@ -107,6 +107,15 @@ export function previousMonthParts(parts: TaipeiDateParts): TaipeiDateParts {
  * the month-end day's own 23:00 run rebuilds unconditionally
  * (see decideMonthlyBackupSchedule), even over a backup made
  * earlier that same day. */
+function taipeiHour(now: Date): number {
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: MONTHLY_BACKUP_TIME_ZONE,
+    hour: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(now);
+  return Number(parts.find((part) => part.type === "hour")?.value ?? "0");
+}
+
 export function monthlyBackupPeriodSatisfied(
   period: TaipeiDateParts,
   createdAt: Date | null | undefined,
@@ -116,7 +125,12 @@ export function monthlyBackupPeriodSatisfied(
   const lastDay = lastDayOfMonth(period.year, period.month);
   if (created.year !== period.year) return created.year > period.year;
   if (created.month !== period.month) return created.month > period.month;
-  return created.day >= lastDay;
+  if (created.day > lastDay) return true;
+  if (created.day < lastDay) return false;
+  // Month-end day: only a snapshot taken at or after the 23:00
+  // scheduled window satisfies the period; an earlier manual run
+  // (e.g. 13:41) still needs catch-up if the 23:00 run failed.
+  return taipeiHour(createdAt) >= 23;
 }
 
 export type MonthlyBackupScheduleDecision =
@@ -240,7 +254,7 @@ export function selectBackupVolumesToDelete<
   }
   const keep = new Set(
     [...newestByMonth.entries()]
-      .sort((a, b) => b[1] - a[1] || b[0].localeCompare(a[0]))
+      .sort((a, b) => b[0].localeCompare(a[0]) || b[1] - a[1])
       .slice(0, keepMonths)
       .map(([monthKey]) => monthKey),
   );

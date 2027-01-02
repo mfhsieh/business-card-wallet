@@ -256,22 +256,32 @@ export type StoredIndexRow = {
 export async function ensureSearchIndex(
   ctx: Ctx,
   rows: StoredIndexRow[],
+  preloadedById?: Map<number, SearchableRow>,
 ): Promise<void> {
   const stale = rows.filter(
     (r) => r.searchIndexVersion !== SEARCH_INDEX_VERSION,
   );
   if (stale.length === 0) return;
   const db = ctx.db<typeof schema>();
-  const fresh = await db
-    .select(searchableColumns)
-    .from(schema.cards)
-    .where(
-      inArray(
-        schema.cards.id,
-        stale.map((r) => r.id),
-      ),
-    );
-  const byId = new Map(fresh.map((r) => [r.id, r]));
+  const byId = new Map<number, SearchableRow>();
+  const missingIds: number[] = [];
+  for (const row of stale) {
+    const preloaded = preloadedById?.get(row.id);
+    if (preloaded) {
+      byId.set(row.id, preloaded);
+    } else {
+      missingIds.push(row.id);
+    }
+  }
+  // Batch inArray to stay well under SQLite's SQLITE_MAX_VARIABLE_NUMBER (999).
+  for (let i = 0; i < missingIds.length; i += 200) {
+    const chunk = missingIds.slice(i, i + 200);
+    const fresh = await db
+      .select(searchableColumns)
+      .from(schema.cards)
+      .where(inArray(schema.cards.id, chunk));
+    for (const r of fresh) byId.set(r.id, r);
+  }
   const rebuilt: StoredIndexRow[] = [];
   for (const row of stale) {
     const source = byId.get(row.id);
@@ -337,7 +347,13 @@ export async function loadFilteredCards(
   );
   // 無關鍵字（匯出取全部、只篩標籤）不需索引文字，也不
   // 為此回填舊列——摘要載入會補。
-  if (args.query.trim()) await ensureSearchIndex(ctx, rows);
+  if (args.query.trim()) {
+    await ensureSearchIndex(
+      ctx,
+      rows,
+      new Map(rows.map((r) => [r.id, r])),
+    );
+  }
   const filtered = rows.filter((r) => {
     // 依任一標籤篩選：名片的標籤清單包含所選標籤即命中。
     if (
@@ -478,7 +494,9 @@ export async function loadSummaryPage(
       .limit(args.limit)
       .offset(args.offset),
     db.select({ n: sql<number>`count(*)` }).from(schema.cards),
-    db.select({ category: schema.cards.category }).from(schema.cards),
+    db
+      .selectDistinct({ category: schema.cards.category })
+      .from(schema.cards),
   ]);
   const total = countRows[0]?.n ?? 0;
   const categories = sortTags(
