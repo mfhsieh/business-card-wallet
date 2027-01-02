@@ -7,7 +7,7 @@ import { backgroundIndexText, filterCardsBySearchAndTag } from "./searchIndex";
 import { detailHydrationBlocks, summaryPreviewFields, summaryPreviewPhotoUrl, type DetailHydration } from "./detailPreview";
 import { openZipBackup } from "./backupZip";
 import { canvasToJpeg, cropCanvasToQuad, defaultCropQuad, deskewCanvas, detectCardQuadInCanvas, enhanceCardCanvas, fileToCanvas, fullFrameCropQuad, imageSourceToCanvas, rotateCanvas, rotateCropQuad, rotateImageSource, type CardPoint } from "./imageCorrection";
-import { type Card, type CardSummary, type Source, type View, type DetailTab, type PhoneEntry, type FormFields, type StringFieldKey, EMPTY, cloneFormFields, categoryTabColor, parseTags, splitFilterTags } from "./cardTypes";
+import { type Card, type CardSummary, type Source, type View, type DetailTab, type PhoneEntry, type FormFields, type StringFieldKey, EMPTY, cloneFormFields, categoryTabColor, overLimitFieldLabels, parseTags, splitFilterTags } from "./cardTypes";
 import { splitName, fullName, composeEnglishName, englishName, type CardGroup, type GroupMode, groupCardsBySurnameStroke, groupCardsByCompany } from "./nameUtils";
 import { fullAddress, telHref, smsHref, canSendSms, needsPhonePicker, displayPhoneEntries, callablePhones, phoneTypeLabel, firstEmail, firstUrl, deriveStructured, cardFormMode, cardFormBackTarget, cardFormSaveLabel, showsBottomNav, showsFixedSaveBar, hasUnsavedDraft, shouldRecognizeAddedPhoto, type CardFormOrigin } from "./deriveForm";
 import { addQrQuietZone, buildVCard } from "./vcard";
@@ -1147,6 +1147,14 @@ export function App() {
     fileName: string;
     blob: Blob;
   } | null>(null);
+  // Held-share in flight: the held branch previously set no
+  // busy flag, so repeated taps while the share sheet was
+  // open could share/download the same backup repeatedly
+  // (2027-01-03 evaluation). Ref guards re-entry before the
+  // state renders; state drives the button label/disabled.
+  const [monthlyDeliveringId, setMonthlyDeliveringId] =
+    useState<number | null>(null);
+  const monthlyDeliveringRef = useRef(false);
   // 診斷紀錄 (設定, see navLog.ts): panel open/closed, a version
   // bump to re-read the log after copy/clear/refresh, and the
   // two-step clear confirm.
@@ -5270,46 +5278,14 @@ export function App() {
     // buttons already disable on the same set; this guards the
     // programmatic paths (clear-draft) too.
     if (photoWorkBusy || savePreparingRef.current) return;
-    // Over-limit prose (legacy rows load whole now) blocks the
+    // Over-limit fields (legacy rows load whole now) block the
     // save with a clear message instead of silently truncating
-    // (2027-01-02 residual). Limits mirror server cardLimits.
-    const overLimit: string[] = [];
-    // Short fields too (2027-01-02 second residual review):
-    // legacy over-limit values load whole, so saving must
-    // block with a message instead of truncating silently.
-    const shortFields: [string, string, number][] = [
-      ["姓名", fields.name, 401], ["姓", fields.surname, 200],
-      ["名", fields.givenName, 200], ["公司", fields.company, 200],
-      ["部門", fields.department, 200], ["職稱", fields.title, 200],
-      ["公司英文名稱", fields.companyEn, 200],
-      ["英文部門", fields.departmentEn, 200],
-      ["英文職稱", fields.titleEn, 200], ["統一編號", fields.taxId, 50],
-      ["街道地址", fields.streetAddress, 500],
-      ["郵遞區號", fields.postalCode, 20],
-      ["縣市", fields.city, 200], ["鄉鎮市區", fields.district, 200],
-      ["標籤", fields.category, 500],
-    ];
-    for (const [label, value, limit] of shortFields) {
-      if (value.length > limit) overLimit.push(label);
-    }
-    if (
-      fields.phones.some((e) => e.value.length > 200 || e.ext.length > 50) ||
-      fields.faxes.some((e) => e.value.length > 200 || e.ext.length > 50)
-    ) {
-      overLimit.push("電話／傳真");
-    }
-    if (
-      fields.emails.some((e) => e.value.length > 500) ||
-      fields.urls.some((e) => e.value.length > 500)
-    ) {
-      overLimit.push("Email／網站");
-    }
-    if (fields.notes.length > 20_000) overLimit.push("備註");
-    if (fields.background.length > 50_000) overLimit.push("背景資訊");
-    if (!clearDraft && fields.emailSubject.length > 1_000)
-      overLimit.push("信件主旨");
-    if (!clearDraft && fields.emailBody.length > 50_000)
-      overLimit.push("信件內文");
+    // or failing server validation (2027-01-02 residual;
+    // complete field/count list in cardTypes
+    // overLimitFieldLabels, 2027-01-03 evaluation).
+    const overLimit = overLimitFieldLabels(fields, {
+      includeDraft: !clearDraft,
+    });
     if (overLimit.length > 0) {
       const message = `${overLimit.join("、")}超過長度上限，請刪減後再儲存（原文未被截斷）。`;
       if (clearDraft) setNotice(message, NOTICE_ERROR_MS);
@@ -6009,16 +5985,23 @@ export function App() {
     fileName: string;
     sizeBytes: number;
   }) {
-    if (monthlyFetchingId !== null) return;
+    if (monthlyFetchingId !== null || monthlyDeliveringRef.current) return;
     if (monthlyHeld?.id === backup.id) {
       const held = monthlyHeld;
-      const outcome = await deliverFile(held.fileName, held.blob);
-      // Cancelled / fallback panel: keep the fetched zip held so
-      // the same button can retry without downloading it again.
-      if (outcome === "shared" || outcome === "download-started") {
-        setMonthlyHeld((prev) => (prev?.id === held.id ? null : prev));
-      } else if (outcome === "cancelled") {
-        setNotice("已取消分享，月備份尚未交付，可再點「分享備份」重試。", NOTICE_LONG_MS);
+      monthlyDeliveringRef.current = true;
+      setMonthlyDeliveringId(held.id);
+      try {
+        const outcome = await deliverFile(held.fileName, held.blob);
+        // Cancelled / fallback panel: keep the fetched zip held so
+        // the same button can retry without downloading it again.
+        if (outcome === "shared" || outcome === "download-started") {
+          setMonthlyHeld((prev) => (prev?.id === held.id ? null : prev));
+        } else if (outcome === "cancelled") {
+          setNotice("已取消分享，月備份尚未交付，可再點「分享備份」重試。", NOTICE_LONG_MS);
+        }
+      } finally {
+        monthlyDeliveringRef.current = false;
+        setMonthlyDeliveringId(null);
       }
       return;
     }
@@ -6209,7 +6192,15 @@ export function App() {
         photoExpectOf(normalized, {
           display: Boolean(photos?.display),
           original: Boolean(photos?.original),
-          thumbnail: Boolean(photos?.thumbnail),
+          // An oversized thumbnail entry is not expected: it
+          // is a derived cache the server regenerates from
+          // the display photo on import, so skipping it loses
+          // nothing and must not leave the card owing a photo
+          // (2027-01-03 evaluation).
+          thumbnail: Boolean(
+            photos?.thumbnail &&
+              !isOversizedZipPhoto(photos.thumbnail.size, true),
+          ),
         }),
       );
       droppedIssues.push(normalized.photoIssues);
@@ -6307,6 +6298,9 @@ export function App() {
             };
           }
         }
+        // Oversized thumbnail: skipped without a photo issue
+        // — derived cache, regenerated server-side from the
+        // display photo (see expect computation above).
         if (photos?.thumbnail && !isOversizedZipPhoto(photos.thumbnail.size, true)) {
           record.thumbnailImage = {
             mimeType: photos.thumbnail.mimeType,
@@ -7907,14 +7901,17 @@ export function App() {
                 { timeZone: "Asia/Taipei", month: "numeric", day: "numeric" },
               );
               const fetching = monthlyFetchingId === backup.id;
+              const delivering = monthlyDeliveringId === backup.id;
               const held = monthlyHeld?.id === backup.id;
               const label = fetching
                 ? "下載中…"
-                : held
-                  ? "分享備份"
-                  : backupWillShare
-                    ? "分享"
-                    : "下載";
+                : delivering
+                  ? "分享中…"
+                  : held
+                    ? "分享備份"
+                    : backupWillShare
+                      ? "分享"
+                      : "下載";
               return (
                 <li
                   key={backup.id}
@@ -7939,9 +7936,9 @@ export function App() {
                     aria-label={`${label} ${year} 年 ${Number(month)} 月備份${backup.volumeCount > 1 ? `第 ${backup.volumeIndex} 卷` : ""}`}
                     className={`${secondaryBtn} shrink-0 px-4 py-2.5 disabled:opacity-50`}
                     onClick={() => void handleMonthlyBackupDownload(backup)}
-                    disabled={monthlyFetchingId !== null}
+                    disabled={monthlyFetchingId !== null || monthlyDeliveringId !== null}
                   >
-                    {fetching ? (
+                    {fetching || delivering ? (
                       <Loader2 size={18} className="animate-spin" />
                     ) : backupWillShare ? (
                       <Share2 size={18} />

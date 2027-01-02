@@ -83,10 +83,14 @@ describe("H2 monthly backup missing-photo identity", () => {
       }),
     ).toBe(true);
   });
-  test("legacy count-only: strictly more complete replaces, equal keeps", () => {
-    // Second residual review: requiring a complete new
-    // backup froze legacy periods. Strictly fewer missing
-    // cards unfreezes; equal counts keep the stored copy.
+  test("legacy count-only: incomplete never replaces, complete does", () => {
+    // 2027-01-03 evaluation supersedes the strictly-smaller
+    // rule: the legacy count is files incl. thumbnails, the
+    // new count is cards excl. thumbnails — comparing them
+    // let an incomplete new period missing DIFFERENT photos
+    // replace the legacy one. Only a complete new period
+    // replaces an identity-unknown stored period (or an
+    // explicit replaceIncomplete request at the action).
     expect(
       shouldReplaceMonthlyBackupByIdentity({
         existingMissing: [],
@@ -95,7 +99,7 @@ describe("H2 monthly backup missing-photo identity", () => {
         hasExisting: true,
         newMissing: ["1:display:cards/a.jpg"],
       }),
-    ).toBe(true);
+    ).toBe(false);
     expect(
       shouldReplaceMonthlyBackupByIdentity({
         existingMissing: [],
@@ -105,6 +109,15 @@ describe("H2 monthly backup missing-photo identity", () => {
         newMissing: ["1:display:cards/a.jpg"],
       }),
     ).toBe(false);
+    expect(
+      shouldReplaceMonthlyBackupByIdentity({
+        existingMissing: [],
+        existingMissingCount: 2,
+        existingIdentityKnown: false,
+        hasExisting: true,
+        newMissing: [],
+      }),
+    ).toBe(true);
   });
   test("parseMissingPhotos tolerates legacy/corrupt values", () => {
     expect(parseMissingPhotos("[]")).toEqual([]);

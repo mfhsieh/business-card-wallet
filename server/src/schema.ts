@@ -254,8 +254,10 @@ export const monthlyBackups = sqliteTable("monthly_backups", {
   // missingPhotosKnown distinguishes "recorded, none
   // missing" from legacy rows whose identity was never
   // recorded (migration 0008 backfills known=1 where
-  // photos_missing=0, i.e. provably complete). See
-  // monthlyBackup.ts shouldReplaceMonthlyBackupByIdentity.
+  // photos_missing=0, i.e. provably complete; migration
+  // 0009 resets known=0 where the stored identity JSON is
+  // corrupt, which 0008 had marked known by non-'[]' alone).
+  // See monthlyBackup.ts shouldReplaceMonthlyBackupByIdentity.
   missingPhotos: text("missing_photos").notNull().default("[]"),
   missingPhotosKnown: integer("missing_photos_known")
     .notNull()

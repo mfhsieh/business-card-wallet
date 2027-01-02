@@ -44,31 +44,44 @@ export function sanitizeImportFields(raw: unknown): CardFields | null {
     withExt: boolean,
   ) => {
     if (!Array.isArray(value)) return [];
-    // Cap before mapping (M7 residual): a pathological array
-    // with millions of entries must not be walked whole just
-    // to keep the first 20.
-    return value
-      .slice(0, 100)
-      .map((entry) => asRecordValue(entry))
-      .filter((entry): entry is Record<string, unknown> => entry !== null)
-      .map((entry) => ({
+    // Collect the first 20 VALID entries, scanning past
+    // malformed/blank ones (2027-01-03 evaluation: slicing to
+    // the first 100 before filtering silently dropped valid
+    // contacts sitting behind 100 malformed entries, with no
+    // report). The scan itself is capped so a pathological
+    // array with millions of entries is not walked whole just
+    // to keep 20 (M7 residual); 100k cheap shape checks are
+    // far inside the batch time budget, and the payload byte
+    // cap bounds the array long before that in practice.
+    const kept: {
+      type: string;
+      value: string;
+      ext?: string;
+    }[] = [];
+    const scanLimit = Math.min(value.length, 100_000);
+    for (let i = 0; i < scanLimit && kept.length < 20; i++) {
+      const entry = asRecordValue(value[i]);
+      if (!entry) continue;
+      const entryValue =
+        typeof entry.value === "string"
+          ? entry.value.slice(0, valueLimit)
+          : "";
+      if (!entryValue.trim()) continue;
+      kept.push({
         type:
           typeof entry.type === "string" && allowedTypes.includes(entry.type)
             ? entry.type
             : "work",
-        value:
-          typeof entry.value === "string"
-            ? entry.value.slice(0, valueLimit)
-            : "",
+        value: entryValue,
         ...(withExt
           ? {
               ext:
                 typeof entry.ext === "string" ? entry.ext.slice(0, 50) : "",
             }
           : {}),
-      }))
-      .filter((entry) => entry.value.trim())
-      .slice(0, 20);
+      });
+    }
+    return kept;
   };
   out.phones = entries(
     record.phones,
@@ -177,13 +190,17 @@ export function sanitizeImportCard(raw: unknown): SanitizedImportResult {
   const sources = Array.isArray(record.backgroundSources)
     ? record.backgroundSources.slice(0, 100).map((rawEntry) => {
         const entry = asRecordValue(rawEntry);
+        // Caps match sourceSchema (title 1000 / url 4000) so a
+        // source this Space stored and exported re-imports
+        // whole instead of being silently truncated here
+        // (2027-01-03 evaluation).
         return {
           title:
             typeof entry?.title === "string"
-              ? entry.title.slice(0, 500)
+              ? entry.title.slice(0, 1000)
               : "",
           url:
-            typeof entry?.url === "string" ? entry.url.slice(0, 2000) : "",
+            typeof entry?.url === "string" ? entry.url.slice(0, 4000) : "",
         };
       })
     : [];

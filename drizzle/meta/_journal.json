@@ -57,6 +57,13 @@
       "when": 1798904826728,
       "tag": "0008_monthly_backup_missing_identity_known_and_index_drift",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "6",
+      "when": 1798907192049,
+      "tag": "0009_monthly_backup_missing_identity_corrupt_repair",
+      "breakpoints": true
     }
   ]
 }

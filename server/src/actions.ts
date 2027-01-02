@@ -93,6 +93,7 @@ import {
   selectOrphanBackupBlobKeys,
   serializeSlimPlanCache,
   parseMissingPhotos,
+  isMissingPhotosRecordValid,
   countMissingPhotoCards,
   shouldReplaceMonthlyBackupByIdentity,
   slimPlanCacheKey,
@@ -539,7 +540,7 @@ export const Actions = {
   }),
 
   detectOrientation: defineAction({
-    description: "判斷名片照片需要順時針旋轉幾度（0／90／180／270）文字才正向，附信心程度；不確定時用戶端保留原圖。",
+    description: "把名片照片送 Muse 內建 AI 判斷需要順時針旋轉幾度（0／90／180／270）文字才正向，附信心程度；不確定時用戶端保留原圖。只送照片本身，不送名片欄位。",
     request: z.object({
       dataBase64: z.string().min(100).max(9_000_000),
       mimeType: z.string().max(50),
@@ -579,7 +580,7 @@ export const Actions = {
   }),
 
   recognizeCard: defineAction({
-    description: "用 Muse 內建 AI 辨識名片照片，擷取聯絡欄位與無法歸類的額外資訊（供併入備註）供使用者確認修正（不直接儲存）。",
+    description: "把名片照片送 Muse 內建 AI 辨識，擷取聯絡欄位與無法歸類的額外資訊（供併入備註）供使用者確認修正（不直接儲存）。只送照片本身。",
     request: z.object({
       dataBase64: z.string().min(100).max(9_000_000),
       mimeType: z.string().max(50),
@@ -622,7 +623,7 @@ export const Actions = {
   // This action must never write card data, photos, or timestamps.
   recheckCards: defineAction({
     description:
-      "唯讀重新辨識一批已儲存名片的照片（依 id 升冪分批），與現有欄位比對後回報實質差異供人工確認，不修改任何資料。",
+      "唯讀重新辨識一批已儲存名片（依 id 升冪分批）：逐張讀出儲存的顯示圖（缺時用原圖）並送 Muse 內建 AI 重新辨識，與現有欄位比對後回報實質差異供人工確認，不修改任何資料。照片會送 AI 辨識，與掃描辨識相同；不送其他名片欄位給 AI。",
     request: z.object({
       offset: z.number().int().min(0).default(0),
       limit: z.number().int().min(1).max(6).default(6),
@@ -3154,7 +3155,7 @@ export const Actions = {
   // opens the card later fetches it fresh. Same for
   // saveBackgroundResearch below.
   researchBackground: defineAction({
-    description: "搜尋公開資料，整理這位聯絡人與其公司的背景摘要並附來源連結，存回名片；深入查詢（pending）進行中再次呼叫會取代舊查詢重新進行，舊查詢的晚寫回會被忽略。",
+    description: "搜尋公開資料，整理這位聯絡人與其公司的背景摘要並附來源連結，存回名片；深入查詢（pending）進行中再次呼叫會取代舊查詢重新進行，舊查詢的晚寫回會被忽略。送出搜尋／深入查詢的只有姓名（中英文）、公司、部門、職稱與官網網域（取自網站或 Email 網域、僅網域）；不送電話、完整 Email、地址、備註或照片。",
     request: z.object({ id: z.number().int().positive() }),
     response: z.object({
       background: z.string(),
@@ -3854,7 +3855,7 @@ export const Actions = {
   // researchBackground (expectsAction). Also callable by the owner
   // agent to save a manually researched background.
   saveBackgroundResearch: defineAction({
-    description: "將深入查詢整理好的人物與公司背景摘要及來源連結存回指定名片；摘要的 [n] 引用編號須對應 sources 順序，存入前依實際引用重排，未被引用或非 https 的來源與無對應來源的引用標記會移除，摘要超過儲存上限時截斷。",
+    description: "將深入查詢整理好的人物與公司背景摘要及來源連結存回指定名片；摘要的 [n] 引用編號須對應 sources 順序（sources 最多 100 筆、每筆標題上限 1000 字、網址上限 4000 字），存入前依實際引用重排，未被引用或非 https 的來源與無對應來源的引用標記會移除，被引用來源最多保留 20 筆，摘要超過儲存上限時截斷。",
     request: z.object({
       id: z.number().int().positive(),
       // Generous wire cap, truncated to BACKGROUND_LIMIT by
@@ -4081,7 +4082,7 @@ export const Actions = {
   }),
 
   draftEmail: defineAction({
-    description: "依名片資訊草擬一封繁體中文追蹤信（主旨＋內文），已儲存的名片會存回草稿；草擬期間名片草稿已被修改時不覆寫（stored=false，產生的草稿仍回傳供使用者決定）。",
+    description: "依名片資訊草擬一封繁體中文追蹤信（主旨＋內文），已儲存的名片會存回草稿；草擬期間名片草稿已被修改時不覆寫（stored=false，產生的草稿仍回傳供使用者決定）。送 Muse 內建 AI 的只有收件人姓名、職稱、公司、部門、寫信目的、語氣、寄件署名（姓名／公司／職稱）與背景摘要前 500 字；不送電話、Email、地址、備註或照片。",
     request: z.object({
       id: z.number().int().positive().nullable().default(null),
       fields: cardFields,
@@ -4314,7 +4315,7 @@ export const Actions = {
 
   createMonthlyBackup: defineAction({
     description:
-      "建立月備份：以與匯出相同格式（data.json＋contacts.vcf＋images/ 照片與縮圖快取的 zip，可用匯入還原；手動匯出不含縮圖）備份全部名片，存入空間並只保留最近 3 期、刪除更舊的。名片多時自動分卷（每卷約 256MB 以內、各自可獨立匯入還原，不縮原圖），volumes 回傳全部卷、backup 為第一卷。可由原圖＋裁切範圍重建的顯示圖不重複儲存（比對結果快取在名片上、已驗證不重跑；未驗證的在單次時間預算內逐張驗證，逾預算先雙存並由背景任務續跑重建至瘦身完成，slimPending 回報尚待驗證張數）、文字條目壓縮，照片不重新編碼、不犧牲畫質。排程每日 23 時以 force=false 呼叫：台北時間每月最後一日一律建立／重建本月備份（當天稍早已建也重建取代，確保月底晚上的異動入備份）；若月底沒跑成（上月備份不存在、或不是月底建立的），次月起的排程會自動補建上月那期（caughtUp=true），補建成功後不重複。force=true 立即建立／重建本月備份；force=true 並指定 monthKey（YYYY-MM，限本月或上月）則重建該期，供補建後的瘦身續跑重建同一期。新備份缺照片（原圖／顯示圖／縮圖逐一以名片與檔案身分比對）若含既有備份沒有缺的照片，則保留既有備份不取代並回傳 status=kept-existing（不視為失敗，下次排程再試）。",
+      "建立月備份：以與匯出相同格式（data.json＋contacts.vcf＋images/ 照片與縮圖快取的 zip，可用匯入還原；手動匯出不含縮圖）備份全部名片，存入空間並只保留最近 3 期、刪除更舊的。名片多時自動分卷（每卷約 256MB 以內、各自可獨立匯入還原，不縮原圖），volumes 回傳全部卷、backup 為第一卷。可由原圖＋裁切範圍重建的顯示圖不重複儲存（比對結果快取在名片上、已驗證不重跑；未驗證的在單次時間預算內逐張驗證，逾預算先雙存並由背景任務續跑重建至瘦身完成，slimPending 回報尚待驗證張數）、文字條目壓縮，照片不重新編碼、不犧牲畫質。排程每日 23 時以 force=false 呼叫：台北時間每月最後一日一律建立／重建本月備份（當天稍早已建也重建取代，確保月底晚上的異動入備份）；若月底沒跑成（上月備份不存在、或不是月底建立的），次月起的排程會自動補建上月那期（caughtUp=true），補建成功後不重複。force=true 立即建立／重建本月備份；force=true 並指定 monthKey（YYYY-MM，限本月或上月）則重建該期，供補建後的瘦身續跑重建同一期。新備份缺照片（原圖／顯示圖逐一以名片與檔案身分比對；縮圖是可重建的快取、不列入取代判斷）若含既有備份沒有缺的照片，則保留既有備份不取代並回傳 status=kept-existing（不視為失敗，下次排程再試）。既有備份未記錄缺照片身分（舊版）時，不完整的新備份一律不取代、只有完整的新備份才取代；replaceIncomplete=true 是使用者明確要求以不完整新備份取代既有備份時才用的逃生門，排程與背景續跑不會設定。",
     request: z.object({
       force: z.boolean().default(false),
       // Period to rebuild when force=true. Omitted = current
@@ -4332,6 +4333,13 @@ export const Actions = {
       // call's budget: the loop drives the repeats itself, so
       // continuation calls must not spawn another loop.
       continuation: z.boolean().default(false),
+      // Explicit user-requested escape hatch: replace the
+      // stored period even when the new one misses photos
+      // the stored one has (or the stored one's missing
+      // identities are unknown). Only set when the user
+      // explicitly asks for that replacement; the schedule
+      // and continuations never set it.
+      replaceIncomplete: z.boolean().default(false),
     }),
     response: z.object({
       status: z.enum(["created", "exists", "not-month-end", "kept-existing"]),
@@ -4868,6 +4876,13 @@ export const Actions = {
       };
       const newMissing = volumeMetas.flatMap((meta) => meta.missingPhotos);
       if (
+        // replaceIncomplete is the user's explicit escape
+        // hatch (e.g. an identity-unknown legacy period whose
+        // missing photos are gone for good): the schedule and
+        // the slimming/kept-existing continuations never set
+        // it, so it cannot weaken the protection above by
+        // accident.
+        !args.replaceIncomplete &&
         !shouldReplaceMonthlyBackupByIdentity({
           existingMissing: existingRows.flatMap((row) =>
             parseMissingPhotos(row.missingPhotos),
@@ -4876,8 +4891,14 @@ export const Actions = {
             (sum, row) => sum + row.photosMissing,
             0,
           ),
+          // Known only when the flag says so AND the stored
+          // identity list still parses intact (migration 0008
+          // marked corrupt JSON known; 0009 repairs the flag,
+          // this guards later corruption).
           existingIdentityKnown: existingRows.every(
-            (row) => row.missingPhotosKnown === 1,
+            (row) =>
+              row.missingPhotosKnown === 1 &&
+              isMissingPhotosRecordValid(row.missingPhotos),
           ),
           hasExisting: existingRows.length > 0,
           newMissing,

@@ -1,0 +1,1 @@
+UPDATE monthly_backups SET missing_photos_known = 0 WHERE missing_photos_known = 1 AND (json_valid(missing_photos) = 0 OR json_type(missing_photos) <> 'array' OR EXISTS (SELECT 1 FROM json_each(monthly_backups.missing_photos) WHERE type <> 'text' OR value = ''));

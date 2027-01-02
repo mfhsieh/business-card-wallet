@@ -159,3 +159,67 @@ export const FIELD_GROUPS: { title: string; fields: FieldDef[] }[] = [
 ];
 
 
+
+/** Labels of fields over their storage limits, for blocking a
+ * save with a clear message instead of silently truncating
+ * (legacy over-limit rows load whole). Covers EVERY stored
+ * field and entry count — the earlier hand list missed
+ * middleName/namePrefix/nameSuffix, the English name parts,
+ * poBox/extendedAddress/country, the derived copies and the
+ * 20-entry caps, so those still reached the server and
+ * failed there (2027-01-03 evaluation). Limits mirror
+ * server cardSchema/cardLimits. Draft subject/body are
+ * skipped when clearing the draft (they are being emptied). */
+export function overLimitFieldLabels(
+  fields: FormFields,
+  options: { includeDraft?: boolean } = {},
+): string[] {
+  const over: string[] = [];
+  const shortFields: [string, string, number][] = [
+    ["姓名", fields.name, 401], ["姓", fields.surname, 200],
+    ["名", fields.givenName, 200], ["中間名", fields.middleName, 200],
+    ["稱謂前綴", fields.namePrefix, 200], ["後綴", fields.nameSuffix, 200],
+    ["英文姓名", fields.nameEn, 401],
+    ["英文姓", fields.surnameEn, 200], ["英文名", fields.givenNameEn, 200],
+    ["公司", fields.company, 200], ["部門", fields.department, 200],
+    ["職稱", fields.title, 200],
+    ["公司英文名稱", fields.companyEn, 200],
+    ["英文部門", fields.departmentEn, 200],
+    ["英文職稱", fields.titleEn, 200], ["統一編號", fields.taxId, 50],
+    ["手機", fields.mobile, 200], ["電話", fields.phone, 200],
+    ["傳真", fields.fax, 200], ["Email", fields.email, 500],
+    ["網站", fields.website, 500],
+    ["地址", fields.address, 1600],
+    ["郵政信箱", fields.poBox, 200],
+    ["延伸地址", fields.extendedAddress, 200],
+    ["街道地址", fields.streetAddress, 500],
+    ["郵遞區號", fields.postalCode, 20],
+    ["縣市", fields.city, 200], ["鄉鎮市區", fields.district, 200],
+    ["國家", fields.country, 200],
+    ["標籤", fields.category, 500],
+  ];
+  for (const [label, value, limit] of shortFields) {
+    if (value.length > limit) over.push(label);
+  }
+  if (
+    fields.phones.length > 20 || fields.faxes.length > 20 ||
+    fields.phones.some((e) => e.value.length > 200 || e.ext.length > 50) ||
+    fields.faxes.some((e) => e.value.length > 200 || e.ext.length > 50)
+  ) {
+    over.push("電話／傳真");
+  }
+  if (
+    fields.emails.length > 20 || fields.urls.length > 20 ||
+    fields.emails.some((e) => e.value.length > 500) ||
+    fields.urls.some((e) => e.value.length > 500)
+  ) {
+    over.push("Email／網站");
+  }
+  if (fields.notes.length > 20_000) over.push("備註");
+  if (fields.background.length > 50_000) over.push("背景資訊");
+  if (options.includeDraft !== false) {
+    if (fields.emailSubject.length > 1_000) over.push("信件主旨");
+    if (fields.emailBody.length > 50_000) over.push("信件內文");
+  }
+  return over;
+}

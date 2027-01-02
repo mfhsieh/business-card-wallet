@@ -2,6 +2,7 @@
 import { z, type Ctx } from "@hatch/space-sdk";
 import * as schema from "./schema";
 import { CATEGORY_LIMIT } from "./tags";
+import { isValidCropQuad } from "./cropQuad";
 import {
   BACKGROUND_LIMIT,
   EMAIL_BODY_LIMIT,
@@ -128,58 +129,11 @@ export const sourceSchema = z.object({
   url: z.string().max(4000),
 });
 
-// Applied crop corners, normalized 0–1 against the original photo
+// Applied crop corners, normalized 0-1 against the original photo
 // (TL, TR, BR, BL), persisted so 調整裁切 reopens on the saved range.
-type CropPoint = { x: number; y: number };
-
-function orientation(a: CropPoint, b: CropPoint, c: CropPoint): number {
-  return (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
-}
-
-function segmentsIntersect(
-  a: CropPoint,
-  b: CropPoint,
-  c: CropPoint,
-  d: CropPoint,
-): boolean {
-  const o1 = orientation(a, b, c);
-  const o2 = orientation(a, b, d);
-  const o3 = orientation(c, d, a);
-  const o4 = orientation(c, d, b);
-  return o1 * o2 < 0 && o3 * o4 < 0;
-}
-
-/** A usable crop quad: four distinct ordered corners enclosing
- * a non-degenerate area, with no bow-tie self-intersection.
- * Concave manual adjustments remain allowed. */
-export function isValidCropQuad(points: readonly CropPoint[]): boolean {
-  if (points.length !== 4) return false;
-  for (let i = 0; i < points.length; i++) {
-    const point = points[i];
-    if (!point || !Number.isFinite(point.x) || !Number.isFinite(point.y)) {
-      return false;
-    }
-    if (point.x < 0 || point.x > 1 || point.y < 0 || point.y > 1) {
-      return false;
-    }
-    for (let j = i + 1; j < points.length; j++) {
-      const other = points[j];
-      if (!other) return false;
-      if (Math.hypot(point.x - other.x, point.y - other.y) < 0.001) {
-        return false;
-      }
-    }
-  }
-  const [a, b, c, d] = points as [CropPoint, CropPoint, CropPoint, CropPoint];
-  const twiceArea = Math.abs(
-    a.x * b.y - b.x * a.y +
-      b.x * c.y - c.x * b.y +
-      c.x * d.y - d.x * c.y +
-      d.x * a.y - a.x * d.y,
-  );
-  if (twiceArea < 0.001) return false;
-  return !segmentsIntersect(a, b, c, d) && !segmentsIntersect(b, c, d, a);
-}
+// Validation lives in cropQuad.ts (shared with the client, order
+// included); re-exported here for existing callers/tests.
+export { isValidCropQuad } from "./cropQuad";
 
 export const cropQuadSchema = z
   .array(z.object({ x: z.number().min(0).max(1), y: z.number().min(0).max(1) }))

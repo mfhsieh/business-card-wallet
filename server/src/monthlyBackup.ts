@@ -413,17 +413,22 @@ export function shouldReplaceMonthlyBackup(
  * already missing from the stored period — no newly-missing
  * photo, whatever the counts.
  *
- * Legacy rows (pre-0007, or pre-0008 rows whose identity was
- * never recorded: `existingIdentityKnown=false`) recorded
- * only a count. A complete new period always replaces. An
- * incomplete new period replaces a legacy one only when it
- * is strictly more complete by card count — equal counts
- * keep the stored copy (the missing identities might
- * differ), but a strictly smaller missing set unfreezes a
- * legacy period instead of blocking every rebuild until the
- * next month (2027-01-02 second residual review). Thumbnail
- * identities never block: the thumbnail is a derived cache
- * regenerated from the display photo on import. */
+ * Legacy rows (pre-0007, or rows whose identity was never
+ * recorded / no longer parses: `existingIdentityKnown=false`)
+ * recorded only a count, in a different caliber (files,
+ * thumbnails included) from today's card count. Comparing
+ * the two calibers let an incomplete new period replace a
+ * legacy one while missing different photos — losing the
+ * old copy's unique photos (2027-01-03 evaluation). So an
+ * incomplete new period NEVER replaces an identity-unknown
+ * stored period on count alone: only a complete new period
+ * replaces it, or an explicit replaceIncomplete request
+ * from the user (createMonthlyBackup arg, never set by the
+ * schedule/continuation). The kept-existing retry still
+ * runs, so a transient read failure unfreezes as soon as a
+ * rebuild reads every photo. Thumbnail identities never
+ * block: the thumbnail is a derived cache regenerated from
+ * the display photo on import. */
 export function shouldReplaceMonthlyBackupByIdentity(args: {
   existingMissing: readonly string[];
   existingMissingCount: number;
@@ -439,11 +444,7 @@ export function shouldReplaceMonthlyBackupByIdentity(args: {
   const known =
     args.existingIdentityKnown ??
     (args.existingMissing.length > 0 || args.existingMissingCount === 0);
-  if (!known) {
-    return (
-      countMissingPhotoCards(newBlocking) < args.existingMissingCount
-    );
-  }
+  if (!known) return false;
   const existing = new Set(blocking(args.existingMissing));
   return newBlocking.every((key) => existing.has(key));
 }
@@ -463,7 +464,9 @@ export function countMissingPhotoCards(
 }
 
 /** Parse a volume row's stored missing-photo identity list;
- * corrupt/legacy values read as unknown (empty). */
+ * corrupt/legacy values read as empty — pair with
+ * isMissingPhotosRecordValid so corrupt reads as identity
+ * UNKNOWN, not as "recorded, none missing". */
 export function parseMissingPhotos(raw: string): string[] {
   try {
     const parsed: unknown = JSON.parse(raw);
@@ -473,6 +476,25 @@ export function parseMissingPhotos(raw: string): string[] {
     );
   } catch {
     return [];
+  }
+}
+
+/** Whether a stored missing-photo identity list is intact:
+ * a JSON array of non-empty strings. Migration 0008 marked
+ * rows known by `missing_photos <> '[]'` alone, so a corrupt
+ * JSON value was marked known=1 and then parsed as an empty
+ * set — every incomplete rebuild was blocked forever
+ * (2027-01-03 evaluation). Migration 0009 repairs the flag;
+ * this check is the runtime guard for any later corruption. */
+export function isMissingPhotosRecordValid(raw: string): boolean {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return (
+      Array.isArray(parsed) &&
+      parsed.every((item) => typeof item === "string" && item !== "")
+    );
+  } catch {
+    return false;
   }
 }
 

@@ -19,14 +19,28 @@ import { isMonthlyBackupBlobKey } from "./monthlyBackupKey";
 
 /**
  * The blob client can store bytes and hand out (relative) URLs, but it
- * has no way to read bytes back inside a server action. These
+ * has no way to read bytes back inside a server action. These three
  * handlers read stored bytes from this artifact's own blob storage:
- * readCardPhotoBytes feeds the read-only recheckCards action and
- * monthly-backup packing; readMonthlyBackupChunk serves a stored
- * monthly-backup zip back to the client in slices (the zip is tens
- * of MB — fetching its blob URL from the page fails, verified
- * 2026-12-26, while card-photo blob fetches work). They never write
- * to the blob index, the object files, or the card database.
+ * readCardPhotoBytes feeds the read-only recheckCards action,
+ * monthly-backup packing/slimming verification and photo repair;
+ * listMonthlyBackupBlobKeys lists stored monthly-backup zip keys
+ * (read-only blob-index query) for orphan cleanup after a backup
+ * create; readMonthlyBackupChunk serves a stored monthly-backup
+ * zip back to the client in slices (the zip is tens of MB —
+ * fetching its blob URL from the page fails, verified 2026-12-26,
+ * while card-photo blob fetches work).
+ *
+ * Access surface, in full: every handler first validates that the
+ * caller-supplied spaceDir really is a TypeScript space directory
+ * (validateSpaceDir: space.json shape + blobs/objects + app.db),
+ * then reads only under <spaceDir>/blobs — object files whose real
+ * path stays inside blobs/objects (symlink escapes rejected), and
+ * the blob index (blobs/index.sqlite) opened read-only as a lookup
+ * fallback / key listing. Card photos are further restricted to
+ * cards/*.jpg|jpeg|png keys, monthly backups to the shared
+ * monthly-backup key shape. They never write to the blob index,
+ * the object files, or the card database, and never read anything
+ * outside this space's blobs directory.
  */
 export const privileged = definePrivilegedContracts({
   readCardPhotoBytes: {
@@ -91,12 +105,23 @@ export function isCardPhotoBlobKey(blobKey: string): boolean {
 // message so callers can tell a systemic directory problem
 // apart from one missing photo instead of counting every
 // photo as missing (which froze backup replacement).
-const validatedSpaceDirs = new Map<string, string>();
+// Cache entries expire (2027-01-03 evaluation: the cache
+// never invalidated, so a space directory replaced under the
+// same path would keep validating against the old shape).
+// 60s still covers a monthly-backup run's hundreds of photo
+// reads; revalidation is three stats + one small read.
+const VALIDATED_SPACE_DIR_TTL_MS = 60_000;
+const validatedSpaceDirs = new Map<
+  string,
+  { real: string; validatedAt: number }
+>();
 export const SPACE_DIR_INVALID_MESSAGE = "空間目錄驗證失敗。";
 
 export function validateSpaceDir(spaceDir: string): string {
   const cached = validatedSpaceDirs.get(spaceDir);
-  if (cached) return cached;
+  if (cached && Date.now() - cached.validatedAt < VALIDATED_SPACE_DIR_TTL_MS) {
+    return cached.real;
+  }
   let real: string;
   try {
     real = realpathSync(spaceDir);
@@ -120,7 +145,7 @@ export function validateSpaceDir(spaceDir: string): string {
   } catch {
     throw new Error(SPACE_DIR_INVALID_MESSAGE);
   }
-  validatedSpaceDirs.set(spaceDir, real);
+  validatedSpaceDirs.set(spaceDir, { real, validatedAt: Date.now() });
   return real;
 }
 

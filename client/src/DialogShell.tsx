@@ -1,5 +1,6 @@
 import { useEffect, useRef, type ReactNode } from "react";
 import { nextTrapFocusIndex } from "./focusTrap";
+import { isTopOverlay, pushOverlay } from "./overlayStack";
 
 // 三個底部對話框（選擇電話／刪除確認／未儲存離開確認）共用的
 // 外殼（2026-12-26 使用者「統一彈窗關閉行為」）：手機貼底、
@@ -16,13 +17,14 @@ import { nextTrapFocusIndex } from "./focusTrap";
 const FOCUSABLE_SELECTOR =
   'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
-// Dialog stack (2027-01-02 second residual review): with two
-// dialogs open, only the topmost handles Esc/Tab, and
-// everything outside it is inert (not just aria-modal), so
-// pointer/keyboard/AT cannot reach the page or the dialog
-// underneath. Inert is applied to siblings along the
-// ancestor chain and restored exactly on close.
-const dialogStack: symbol[] = [];
+// Dialog stack (2027-01-02 second residual review; shared
+// with the photo lightbox since 2027-01-03, see
+// overlayStack.ts): with two overlays open, only the topmost
+// handles Esc/Tab, and everything outside it is inert (not
+// just aria-modal), so pointer/keyboard/AT cannot reach the
+// page or the overlay underneath. Inert is applied to
+// siblings along the ancestor chain and restored exactly on
+// close.
 
 function inertOutside(root: HTMLElement): () => void {
   const touched: { el: HTMLElement; had: boolean }[] = [];
@@ -62,14 +64,12 @@ export function DialogShell({
   const idRef = useRef<symbol>(Symbol("dialog"));
 
   useEffect(() => {
-    const id = idRef.current;
-    dialogStack.push(id);
+    const popOverlay = pushOverlay(idRef.current);
     const restoreInert = rootRef.current
       ? inertOutside(rootRef.current)
       : () => undefined;
     return () => {
-      const at = dialogStack.indexOf(id);
-      if (at >= 0) dialogStack.splice(at, 1);
+      popOverlay();
       restoreInert();
     };
   }, []);
@@ -88,7 +88,7 @@ export function DialogShell({
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       // Only the topmost dialog responds.
-      if (dialogStack[dialogStack.length - 1] !== idRef.current) return;
+      if (!isTopOverlay(idRef.current)) return;
       if (e.key === "Escape") {
         if (!cancelDisabled) onCancel();
         return;
@@ -122,8 +122,7 @@ export function DialogShell({
       className="fixed inset-0 z-40 flex items-end justify-center bg-black/45 px-4 pb-safe sm:items-center"
       onClick={() => {
         if (
-          !cancelDisabled &&
-          dialogStack[dialogStack.length - 1] === idRef.current
+          !cancelDisabled && isTopOverlay(idRef.current)
         ) {
           onCancel();
         }

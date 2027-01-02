@@ -15,6 +15,7 @@
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type WheelEvent as ReactWheelEvent } from "react";
 import { Download, Loader2, Maximize, Share2, X, ZoomIn, ZoomOut } from "lucide-react";
 import { nextTrapFocusIndex } from "./focusTrap";
+import { isTopOverlay, pushOverlay } from "./overlayStack";
 
 export const LIGHTBOX_MIN_SCALE = 1;
 export const LIGHTBOX_MAX_SCALE = 6;
@@ -141,8 +142,12 @@ export function PhotoLightbox({
 
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
+  const overlayIdRef = useRef<symbol>(Symbol("lightbox"));
 
   useEffect(() => {
+    // Shared overlay stack: only the topmost overlay (this
+    // lightbox or a DialogShell dialog) handles Esc/Tab.
+    const popOverlay = pushOverlay(overlayIdRef.current);
     const previouslyFocused =
       document.activeElement instanceof HTMLElement
         ? document.activeElement
@@ -160,6 +165,7 @@ export function PhotoLightbox({
     initial?.focus();
 
     const onKey = (e: KeyboardEvent) => {
+      if (!isTopOverlay(overlayIdRef.current)) return;
       if (e.key === "Escape") {
         onCloseRef.current();
         return;
@@ -187,6 +193,7 @@ export function PhotoLightbox({
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
     return () => {
+      popOverlay();
       window.removeEventListener("keydown", onKey);
       document.body.style.overflow = prevOverflow;
       if (previouslyFocused?.isConnected) {

@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { Crop, Loader2 } from "lucide-react";
 import { type CardPoint } from "./imageCorrection";
 import { primaryBtn, secondaryBtn } from "./buttonStyles";
+import { isValidCropQuad } from "../../server/src/cropQuad";
 
 // Manual crop adjustment: drag the four corners over the original
 // photo to frame the card; applying perspective-warps that quad.
@@ -66,6 +67,14 @@ export function CropEditor(props: {
         return;
       }
       sign = Math.sign(cross);
+    }
+    // Corner order (TL->TR->BR->BL), same rule the server
+    // enforces on save: a corner dragged across the card can
+    // leave a convex quad whose labels no longer match the
+    // geometric corners, which would warp rotated/flipped.
+    if (!isValidCropQuad(quad)) {
+      setError("四個角落順序不正確，請把左上、右上、右下、左下分別拉到名片對應的角。");
+      return;
     }
     props.onApply(quad.map((p) => ({ ...p })));
   };

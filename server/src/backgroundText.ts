@@ -86,7 +86,10 @@ export function alignBackgroundCitations(
       newIndexByOld.set(oldIndex, existing);
     } else if (aligned.length < 20) {
       aligned.push({
-        title: normalizeTaiChar(source.title).slice(0, 500),
+        // Title cap matches sourceSchema (1000): a stored
+        // source re-imported through fitBackground is not
+        // silently shortened (2027-01-03 evaluation).
+        title: normalizeTaiChar(source.title).slice(0, 1000),
         url,
       });
       newIndexByUrl.set(url, aligned.length);
@@ -140,7 +143,7 @@ export function fitBackground(
 // startsWith("https://")，https:// 後面接什麼都放行。
 export function isSafeHttpsUrl(value: string): boolean {
   const url = value.trim();
-  if (!url || url.length > 2000 || /[\s\u0000-\u001f\u007f]/.test(url)) {
+  if (!url || url.length > 4000 || /[\s\u0000-\u001f\u007f]/.test(url)) {
     return false;
   }
   try {

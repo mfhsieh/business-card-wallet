@@ -259,6 +259,7 @@ export type StoredIndexRow = {
 export async function ensureSearchIndex(
   ctx: Ctx,
   rows: StoredIndexRow[],
+  options: { persist?: boolean } = {},
 ): Promise<void> {
   const stale = rows.filter(
     (r) => r.searchIndexVersion !== SEARCH_INDEX_VERSION,
@@ -287,6 +288,11 @@ export async function ensureSearchIndex(
     row.searchIndexVersion = SEARCH_INDEX_VERSION;
     rebuilt.push(row);
   }
+  // persist=false: rebuild in memory only. The JS-filter
+  // fallback after rebuildStaleSearchIndex's circuit breaker
+  // already proved write-back is failing; retrying the same
+  // writes there only adds latency (2027-01-03 evaluation).
+  if (options.persist === false) return;
   try {
     for (let i = 0; i < rebuilt.length; i += 100) {
       const statements = rebuilt.slice(i, i + 100).map((row) =>
@@ -521,11 +527,17 @@ export async function loadFilteredPage(
     // separators (repeated for runs) and trim the ends;
     // spaces inside a tag itself are preserved.
     let categoryExpr = sql`replace(replace(replace(${schema.cards.category}, '臺', '台'), ',', '、'), '，', '、')`;
-    for (let i = 0; i < 3; i++) {
-      categoryExpr = sql`replace(replace(replace(replace(replace(replace(${categoryExpr}, ' 、', '、'), '、 ', '、'), char(9) || '、', '、'), '、' || char(9), '、'), '　、', '、'), '、　', '、')`;
+    // Each pass strips one whitespace char adjacent to a
+    // separator; 16 passes cover long runs and mixed
+    // space/tab/full-width/newline/CR padding (the old 3
+    // passes missed 4+ spaces and newlines entirely,
+    // 2027-01-03 evaluation). Category is capped at 500
+    // chars, so the expression stays bounded.
+    for (let i = 0; i < 16; i++) {
+      categoryExpr = sql`replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(${categoryExpr}, ' 、', '、'), '、 ', '、'), char(9) || '、', '、'), '、' || char(9), '、'), '　、', '、'), '、　', '、'), char(10) || '、', '、'), '、' || char(10), '、'), char(13) || '、', '、'), '、' || char(13), '、')`;
     }
     conditions.push(
-      sql`instr('、' || trim(${categoryExpr}, ' ' || char(9) || '　') || '、', ${`、${tag}、`}) > 0`,
+      sql`instr('、' || trim(${categoryExpr}, ' ' || char(9) || char(10) || char(13) || '　') || '、', ${`、${tag}、`}) > 0`,
     );
   }
   for (const part of parts) {
@@ -554,7 +566,7 @@ export async function loadFilteredPage(
         .from(schema.cards)
         .where(withinSnapshot)
         .orderBy(desc(schema.cards.createdAt), desc(schema.cards.id));
-      await ensureSearchIndex(ctx, rows);
+      await ensureSearchIndex(ctx, rows, { persist: false });
       const filtered = rows.filter(
         (r) =>
           (!tag ||

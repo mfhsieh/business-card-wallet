@@ -4,6 +4,7 @@ import { type Source, type PhoneEntry, type FaxEntry, type ContactEntry, type Fo
 import { splitName } from "./nameUtils";
 import { deriveStructured } from "./deriveForm";
 import { joinTags } from "../../server/src/tags";
+import { isValidCropQuad } from "../../server/src/cropQuad";
 import { jsonByteLength } from "../../server/src/textBytes";
 import {
   BACKGROUND_LIMIT,
@@ -309,7 +310,11 @@ export function pickCropQuad(value: unknown): CardPoint[] | null {
     }
     points.push({ x, y });
   }
-  return points;
+  // Same order/shape rule as the server (TL->TR->BR->BL):
+  // a rotated/reversed quad would warp the rebuilt display
+  // rotated/flipped, so it falls back to detection instead
+  // of being trusted (2027-01-03 evaluation).
+  return isValidCropQuad(points) ? points : null;
 }
 
 export function asRecord(value: unknown): Record<string, unknown> | null {
@@ -337,21 +342,31 @@ export function pickEntries(
   valueLimit = 500,
 ): { type: string; value: string; ext: string }[] {
   if (!Array.isArray(value)) return [];
-  return value
-    .map((entry) => asRecord(entry))
-    .filter((entry): entry is Record<string, unknown> => entry !== null)
-    .map((entry) => ({
+  // Collect the first 20 VALID entries, scanning past
+  // malformed/blank ones (mirror of the server sanitize;
+  // mapping the whole array first both wasted work on a
+  // pathological array and, with any pre-slice, could drop
+  // valid contacts behind malformed ones). Scan capped at
+  // 100k cheap shape checks.
+  const kept: { type: string; value: string; ext: string }[] = [];
+  const scanLimit = Math.min(value.length, 100_000);
+  for (let i = 0; i < scanLimit && kept.length < 20; i++) {
+    const entry = asRecord(value[i]);
+    if (!entry) continue;
+    // Phone/fax values cap at 200 on the server, Email/URL at
+    // 500: truncate per kind so one overlong entry cannot fail
+    // the whole import batch.
+    const entryValue = pickString(entry, "value").slice(0, valueLimit);
+    if (!entryValue.trim()) continue;
+    kept.push({
       type: allowedTypes.includes(pickString(entry, "type"))
         ? pickString(entry, "type")
         : fallbackType,
-      // Phone/fax values cap at 200 on the server, Email/URL at
-      // 500: truncate per kind so one overlong entry cannot fail
-      // the whole import batch.
-      value: pickString(entry, "value").slice(0, valueLimit),
+      value: entryValue,
       ext: withExt ? pickString(entry, "ext").slice(0, 50) : "",
-    }))
-    .filter((entry) => entry.value.trim())
-    .slice(0, 20);
+    });
+  }
+  return kept;
 }
 
 // ---- .vcf import --------------------------------------------------
@@ -450,21 +465,66 @@ export function decodeWithCharset(
   }
 }
 
-/** Decode .vcf file bytes honouring a declared CHARSET
- * (file-level, e.g. CHARSET=BIG5 on its lines) instead of
- * assuming UTF-8. Per-line quoted-printable charsets are
- * handled again in parseVCardImport. */
+/** Decode .vcf file bytes honouring declared CHARSETs.
+ * Decoding is per line, not whole-file (2027-01-03
+ * evaluation: a mixed file — raw Big5 lines beside
+ * quoted-printable or raw UTF-8 lines — was garbled by
+ * decoding everything with the first declared charset).
+ * Each physical line: a QUOTED-PRINTABLE line stays ASCII
+ * here and is decoded per line in parseVCardImport with its
+ * own CHARSET; any other line's value bytes decode with the
+ * line's CHARSET, else the file's first declared CHARSET,
+ * else UTF-8. Line heads (names/params) are ASCII by spec. */
 export function decodeVCardBytes(bytes: Uint8Array): string {
   const head = new TextDecoder("ascii").decode(bytes.slice(0, 65536));
-  const match = head.match(/CHARSET=([A-Za-z0-9._-]+)/i);
-  const charset = match?.[1] ?? "utf-8";
-  if (/^utf-?8$/i.test(charset)) {
+  const fileCharset = head.match(/CHARSET=([A-Za-z0-9._-]+)/i)?.[1] ?? "utf-8";
+  // Fast path: plain UTF-8 (the overwhelmingly common case,
+  // including this app's own exports) decodes whole.
+  if (/^utf-?8$/i.test(fileCharset)) {
     return new TextDecoder("utf-8").decode(bytes);
   }
-  // Non-UTF-8 file: decode the whole file with the declared
-  // charset so raw (non-QP) Big5 text reads correctly; QP
-  // payloads are ASCII and survive, then decode per line.
-  return decodeWithCharset(bytes, charset);
+  const lines: string[] = [];
+  let start = 0;
+  const decodeLine = (lineBytes: Uint8Array): string => {
+    const ascii = new TextDecoder("ascii").decode(lineBytes);
+    const colon = ascii.indexOf(":");
+    if (colon < 0) return decodeWithCharset(lineBytes, fileCharset);
+    const params = ascii.slice(0, colon);
+    if (/ENCODING=QUOTED-PRINTABLE/i.test(params)) {
+      // QP payload is ASCII (=XX escapes); any raw high bytes
+      // ride through as latin1 code points, which
+      // decodeQuotedPrintable maps back to bytes.
+      return Array.from(lineBytes, (byte) => String.fromCharCode(byte)).join("");
+    }
+    const lineCharset = params.match(/CHARSET=([A-Za-z0-9._-]+)/i)?.[1];
+    if (lineCharset) {
+      if (/^utf-?8$/i.test(lineCharset)) {
+        return new TextDecoder("utf-8").decode(lineBytes);
+      }
+      return decodeWithCharset(lineBytes, lineCharset);
+    }
+    // No line charset: a raw UTF-8 line in a file whose first
+    // declared charset is Big5 (mixed exporters) must not be
+    // Big5-decoded. Strict UTF-8 success wins; raw Big5
+    // bytes almost never form valid UTF-8, so they fall
+    // through to the file charset.
+    try {
+      return new TextDecoder("utf-8", { fatal: true }).decode(lineBytes);
+    } catch {
+      return decodeWithCharset(lineBytes, fileCharset);
+    }
+  };
+  for (let i = 0; i <= bytes.length; i++) {
+    if (i === bytes.length || bytes[i] === 0x0a) {
+      let lineBytes = bytes.slice(start, i);
+      if (lineBytes[lineBytes.length - 1] === 0x0d) {
+        lineBytes = lineBytes.slice(0, -1);
+      }
+      lines.push(decodeLine(lineBytes));
+      start = i + 1;
+    }
+  }
+  return lines.join("\r\n");
 }
 
 export type VCardLine = {
@@ -565,7 +625,11 @@ export function parseVCardImport(text: string): NormalizedImport[] {
       }
       switch (line.name) {
         case "FN":
-          if (!fields.name) fields.name = vcardUnescape(value).slice(0, 200);
+          // FN cap is the name limit (401 = surname+given+separator),
+          // not the 200 short-field cap: an FN-only external card
+          // with a long name was silently truncated at 200
+          // (2027-01-03 evaluation).
+          if (!fields.name) fields.name = vcardUnescape(value).slice(0, 401);
           break;
         case "N": {
           const [surname = "", givenName = "", middleName = "", prefix = "", suffix = ""] =
