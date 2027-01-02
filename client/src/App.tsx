@@ -1370,10 +1370,15 @@ export function App() {
     if (qrPngCacheRef.current?.vcard === vcard) return;
     if (qrPngPendingRef.current === vcard) return;
     qrPngPendingRef.current = vcard;
-    renderQrPngBlob((blob) => {
-      if (qrPngPendingRef.current === vcard) qrPngPendingRef.current = null;
-      qrPngCacheRef.current = { vcard, blob };
-    });
+    renderQrPngBlob(
+      (blob) => {
+        if (qrPngPendingRef.current === vcard) qrPngPendingRef.current = null;
+        qrPngCacheRef.current = { vcard, blob };
+      },
+      () => {
+        if (qrPngPendingRef.current === vcard) qrPngPendingRef.current = null;
+      },
+    );
   });
 
   // 本機搜尋索引（2027-01-02 使用者「用本機索引，搜尋即時
@@ -5351,9 +5356,15 @@ export function App() {
   // (image load + canvas encode), so the share tab pre-renders it
   // into qrPngCacheRef; downloadQrPng then shares synchronously
   // inside the click, exactly like downloadVcf.
-  function renderQrPngBlob(onReady: (blob: Blob) => void) {
+  function renderQrPngBlob(
+    onReady: (blob: Blob) => void,
+    onFail?: () => void,
+  ) {
     const text = qrSvgText();
-    if (!text) return;
+    if (!text) {
+      onFail?.();
+      return;
+    }
     const url = URL.createObjectURL(new Blob([text], { type: "image/svg+xml" }));
     const img = new Image();
     img.onload = () => {
@@ -5362,12 +5373,16 @@ export function App() {
         canvas.width = 640;
         canvas.height = 640;
         const ctx2d = canvas.getContext("2d");
-        if (!ctx2d) return;
+        if (!ctx2d) {
+          onFail?.();
+          return;
+        }
         ctx2d.fillStyle = "#ffffff";
         ctx2d.fillRect(0, 0, 640, 640);
         ctx2d.drawImage(img, 0, 0, 640, 640);
         canvas.toBlob((blob) => {
           if (blob) onReady(blob);
+          else onFail?.();
         }, "image/png");
       } finally {
         URL.revokeObjectURL(url);
@@ -5375,6 +5390,7 @@ export function App() {
     };
     img.onerror = () => {
       URL.revokeObjectURL(url);
+      onFail?.();
     };
     img.src = url;
   }
@@ -7026,7 +7042,7 @@ export function App() {
                           >
                             <Phone size={20} />
                           </button>
-                        ) : cardPhones[0] ? (
+                        ) : cardPhones[0] && telHref(cardPhones[0].value, cardPhones[0].ext) ? (
                           <a
                             href={telHref(cardPhones[0].value, cardPhones[0].ext)}
                             onClick={() => {
@@ -8360,7 +8376,7 @@ export function App() {
           >
             <Phone size={24} /> 撥打
           </button>
-        ) : canCall && detailPhones.length === 1 && detailPhones[0] ? (
+        ) : canCall && detailPhones.length === 1 && detailPhones[0] && telHref(detailPhones[0].value, detailPhones[0].ext) ? (
           <a
             className={quickActionEnabled}
             href={telHref(detailPhones[0].value, detailPhones[0].ext)}
@@ -9238,23 +9254,25 @@ export function App() {
                         分機），公司／住家／客服專線不顯示
                         簡訊。 */}
                     <div
-                      className={`mt-3 grid gap-2 ${sms ? "grid-cols-2" : "grid-cols-1"}`}
+                      className={`mt-3 grid gap-2 ${sms && smsHref(phone.value) ? "grid-cols-2" : "grid-cols-1"}`}
                     >
-                      <a
-                        href={telHref(phone.value, phone.ext)}
-                        onClick={() => {
-                          logNativeProtocolClick(
-                            telHref(phone.value, phone.ext),
-                            "picker",
-                          );
-                          setCallPicker(null);
-                        }}
-                        aria-label={`撥打${label} ${display}${phone.ext ? `，分機 ${phone.ext}` : ""}`}
-                        className={`${primaryBtn} min-h-12`}
-                      >
-                        <Phone size={20} aria-hidden="true" /> 撥打
-                      </a>
-                      {sms && (
+                      {telHref(phone.value, phone.ext) && (
+                        <a
+                          href={telHref(phone.value, phone.ext)}
+                          onClick={() => {
+                            logNativeProtocolClick(
+                              telHref(phone.value, phone.ext),
+                              "picker",
+                            );
+                            setCallPicker(null);
+                          }}
+                          aria-label={`撥打${label} ${display}${phone.ext ? `，分機 ${phone.ext}` : ""}`}
+                          className={`${primaryBtn} min-h-12`}
+                        >
+                          <Phone size={20} aria-hidden="true" /> 撥打
+                        </a>
+                      )}
+                      {sms && smsHref(phone.value) && (
                         <a
                           href={smsHref(phone.value)}
                           onClick={() => {

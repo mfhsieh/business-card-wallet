@@ -4311,7 +4311,10 @@ export const Actions = {
             { spaceDir: ctx.spaceDir, blobKey },
           );
           return {
-            bytes: base64ToBytes(stored.dataBase64),
+            // 既有照片若在剝除機制前存入含 EXIF/GPS，於讀取時
+            // 一併剝除（方向標籤保留）；單張結構異常時由此
+            // try/catch 轉為 null 計入 photosMissing，不中斷整期備份。
+            bytes: stripPhotoMetadata(base64ToBytes(stored.dataBase64)),
             ext:
               stored.contentType === "image/png" ||
               blobKey.toLowerCase().endsWith(".png")
@@ -4579,14 +4582,8 @@ export const Actions = {
             ),
             compress: true,
           },
-          // 既有照片若在剝除機制前存入含 EXIF/GPS，打包時
-          // 一併剝除，不隨備份外流（方向標籤保留）。
-          ...cardsInVolume.flatMap((result) =>
-            result.zipEntries.map((entry) => ({
-              ...entry,
-              data: stripPhotoMetadata(entry.data),
-            })),
-          ),
+          // 照片已於 readPhoto 讀取階段完成中繼資料剝除。
+          ...cardsInVolume.flatMap((result) => result.zipEntries),
         ];
         // 釋放本卷原始照片／文字參照再打包（記憶體峰值，
         // 見 monthlyBackup.ts createBackupZip）：zipEntryInputs

@@ -197,7 +197,8 @@ export function validatePhotoBytes(bytes: Uint8Array): PhotoType | null {
 // eXIf/文字/時間與未知 ancillary 全剝。EXIF 方向
 // （orientation ≠ 1）以只含方向標籤的最小 APP1 保留，
 // 避免剝除後照片方向改變。GPS／拍攝時間／裝置資訊一律
-// 不保留。無法解析時原樣回傳（驗證已在存入前把關）。
+// 不保留。JPEG／PNG 結構異常時改為 fail-closed 拋錯拒絕，
+// 避免中繼資料繞過剝除。
 export function jpegOrientation(bytes: Uint8Array): number {
   if (bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) return 1;
   let pos = 2;
@@ -377,7 +378,9 @@ export function stripPhotoMetadata(bytes: Uint8Array): Uint8Array {
           ((bytes[pos + 2] ?? 0) << 8) |
           (bytes[pos + 3] ?? 0)) >>>
         0;
-      if (pos + 12 + length > bytes.length) return bytes;
+      if (pos + 12 + length > bytes.length) {
+        throw new Error("照片結構異常，無法安全移除中繼資料。");
+      }
       const type = String.fromCharCode(
         bytes[pos + 4] ?? 0,
         bytes[pos + 5] ?? 0,

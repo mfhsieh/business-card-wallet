@@ -96,6 +96,9 @@ export function CropEditor(props: {
             e.currentTarget.releasePointerCapture(e.pointerId);
           }
         }}
+        onLostPointerCapture={() => {
+          dragIndex.current = null;
+        }}
       >
         <img src={props.imageUrl} alt="原圖（調整裁切範圍）" className="block w-full rounded-[11px]" draggable={false} />
         <svg

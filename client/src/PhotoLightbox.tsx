@@ -118,6 +118,9 @@ export function PhotoLightbox({
     };
   };
 
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
   useEffect(() => {
     const previouslyFocused =
       document.activeElement instanceof HTMLElement
@@ -137,7 +140,7 @@ export function PhotoLightbox({
 
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
-        onClose();
+        onCloseRef.current();
         return;
       }
       if (e.key === "Tab") {
@@ -165,9 +168,11 @@ export function PhotoLightbox({
     return () => {
       window.removeEventListener("keydown", onKey);
       document.body.style.overflow = prevOverflow;
-      previouslyFocused?.focus();
+      if (previouslyFocused?.isConnected) {
+        previouslyFocused.focus();
+      }
     };
-  }, [onClose]);
+  }, []);
 
   const zoomBy = (factor: number) => {
     setTransform((prev) =>
