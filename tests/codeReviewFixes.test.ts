@@ -17,7 +17,7 @@ import {
   normalizeAddressParts,
 } from "../server/src/normalize";
 import { planTagAssignments } from "../server/src/tagging";
-import { smsHref, telHref } from "../client/src/deriveForm";
+import { callablePhones, smsHref, telHref } from "../client/src/deriveForm";
 import { BackupJsonStreamParser } from "../client/src/importParse";
 
 describe("code review fixes", () => {
@@ -56,6 +56,13 @@ describe("code review fixes", () => {
     // Corrupt JPEG after SOI must fail closed (throw), never return raw bytes
     const corrupt = new Uint8Array([0xff, 0xd8, 0x12, 0x34, 0x56, 0x78]);
     expect(() => stripPhotoMetadata(corrupt)).toThrow();
+
+    // Truncated PNG chunk must also fail closed
+    const badPng = new Uint8Array([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+      0x00, 0x00, 0x00, 0x99, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x00,
+    ]);
+    expect(() => stripPhotoMetadata(badPng)).toThrow();
   });
 
   test("updateCheck validates 40-char hex SHA and rejects ahead without files array", async () => {
@@ -198,18 +205,29 @@ describe("code review fixes", () => {
     expect(plan.updates).toEqual([{ id: 1, category: "客戶、VIP" }]);
   });
 
-  test("telHref and smsHref return empty string when no digits are present", () => {
+  test("telHref and smsHref return empty string and callablePhones filters non-digit entries", () => {
     expect(telHref("---")).toBe("");
     expect(smsHref("abc")).toBe("");
+    expect(
+      callablePhones([
+        { type: "cell", value: "待補", ext: "" },
+        { type: "work", value: "---", ext: "" },
+        { type: "cell", value: "0912-345-678", ext: "" },
+      ]),
+    ).toEqual([{ type: "cell", value: "0912-345-678", ext: "" }]);
   });
 
-  test("BackupJsonStreamParser ignores string value for cards key", () => {
-    const cards: unknown[] = [];
-    const parser = new BackupJsonStreamParser((raw) => cards.push(JSON.parse(raw)));
+  test("BackupJsonStreamParser skips non-key top-level strings and rejects non-array cards", () => {
+    const okParser = new BackupJsonStreamParser();
+    okParser.feed('{"version": 1, "exportedAt": "2027-01-02", "cards": [{"name":"王小明"}]}');
+    okParser.finish();
+    expect(okParser.cards.length).toBe(1);
+
+    const parser = new BackupJsonStreamParser();
     expect(() => {
       parser.feed('{"cards": "not-an-array", "other": [{"name":"x"}]}');
       parser.finish();
     }).toThrow();
-    expect(cards).toEqual([]);
+    expect(parser.cards).toEqual([]);
   });
 });

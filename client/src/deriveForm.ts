@@ -260,9 +260,9 @@ export function callablePhones(phones: PhoneEntry[]): PhoneEntry[] {
   const out: PhoneEntry[] = [];
   for (const phone of phones) {
     const value = phone.value.trim();
-    if (!value) continue;
-    const type = isTollFreePhone(value) ? ("service" as const) : phone.type;
     const ext = phone.ext.trim();
+    if (!value || !telHref(value, ext)) continue;
+    const type = isTollFreePhone(value) ? ("service" as const) : phone.type;
     const key = `${type}|${toStoredPhoneNumber(value)}|${ext}`;
     if (seen.has(key)) continue;
     seen.add(key);
