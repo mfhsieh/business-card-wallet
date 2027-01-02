@@ -18,11 +18,9 @@ import {
   monthlyBackupFilename,
   monthlyBackupPeriodSatisfied,
   monthlyBackupVolumeFilename,
-  planBackupVolumes,
+  BackupVolumePlanner,
   previousMonthParts,
   selectBackupVolumesToDelete,
-  nextMonthlyBackupId,
-  selectBackupsToDelete,
   selectOrphanBackupBlobKeys,
   taipeiDateParts,
   type BackupCardFields,
@@ -251,27 +249,7 @@ describe("monthly backup blob key format (download regression)", () => {
   });
 });
 
-describe("retention keeps the newest three", () => {
-  test("older backups are selected for deletion, newest kept", () => {
-    const rows = [
-      { id: 1, createdAt: new Date("2026-09-30T15:00:00Z") },
-      { id: 2, createdAt: new Date("2026-10-31T15:00:00Z") },
-      { id: 3, createdAt: new Date("2026-11-30T15:00:00Z") },
-      { id: 4, createdAt: new Date("2026-12-31T15:00:00Z") },
-      { id: 5, createdAt: new Date("2027-01-31T15:00:00Z") },
-    ];
-    expect(selectBackupsToDelete(rows).map((row) => row.id)).toEqual([2, 1]);
-    expect(selectBackupsToDelete(rows.slice(0, 3))).toEqual([]);
-  });
-});
-
-describe("explicit id assignment and orphan blob cleanup", () => {
-  test("next id is max + 1, starting at 1 (never null)", () => {
-    expect(nextMonthlyBackupId([])).toBe(1);
-    expect(nextMonthlyBackupId([1])).toBe(2);
-    expect(nextMonthlyBackupId([3, 1, 2])).toBe(4);
-  });
-
+describe("orphan blob cleanup", () => {
   test("only unreferenced monthly-backup zips are orphans", () => {
     const stored = [
       "backups/monthly-2026-12-1798253933254.zip",
@@ -778,11 +756,31 @@ describe("monthly backup import-limit pre-check (2026-12-28 review P1)", () => {
 });
 
 describe("backup volumes (940-card cap strategy)", () => {
+  // Streaming planner (2027-01-02 取代全量 planBackupVolumes）：
+  // beginCard 回報「加入本張前先打包目前卷」，等價於舊分組
+  // [60,60,60,10]/100 → [[0],[1],[2,3]]。
+  const flushFlags = (sizes: number[], target: number) => {
+    const planner = new BackupVolumePlanner(target);
+    const flags = sizes.map((size) => planner.beginCard(size));
+    return { flags, finalFlush: planner.needsFinalFlush() };
+  };
   test("groups cards into consecutive volumes within target", () => {
-    expect(planBackupVolumes([60, 60, 60, 10], 100)).toEqual([[0], [1], [2, 3]]);
-    expect(planBackupVolumes([], 100)).toEqual([[]]);
+    expect(flushFlags([60, 60, 60, 10], 100)).toEqual({
+      flags: [false, true, true, false],
+      finalFlush: true,
+    });
+    // Empty collection still owes one (empty) volume.
+    expect(flushFlags([], 100)).toEqual({ flags: [], finalFlush: true });
     // A single oversized card travels alone.
-    expect(planBackupVolumes([500, 10], 100)).toEqual([[0], [1]]);
+    expect(flushFlags([500, 10], 100)).toEqual({
+      flags: [false, true],
+      finalFlush: true,
+    });
+    // Exactly at target does not flush early.
+    expect(flushFlags([50, 50], 100)).toEqual({
+      flags: [false, false],
+      finalFlush: true,
+    });
   });
   test("volume filenames name the part; single volume unchanged", () => {
     const parts = { year: 2027, month: 1, day: 31 };

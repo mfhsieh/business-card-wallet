@@ -256,7 +256,6 @@ export type StoredIndexRow = {
 export async function ensureSearchIndex(
   ctx: Ctx,
   rows: StoredIndexRow[],
-  preloadedById?: Map<number, SearchableRow>,
 ): Promise<void> {
   const stale = rows.filter(
     (r) => r.searchIndexVersion !== SEARCH_INDEX_VERSION,
@@ -264,18 +263,9 @@ export async function ensureSearchIndex(
   if (stale.length === 0) return;
   const db = ctx.db<typeof schema>();
   const byId = new Map<number, SearchableRow>();
-  const missingIds: number[] = [];
-  for (const row of stale) {
-    const preloaded = preloadedById?.get(row.id);
-    if (preloaded) {
-      byId.set(row.id, preloaded);
-    } else {
-      missingIds.push(row.id);
-    }
-  }
   // Batch inArray to stay well under SQLite's SQLITE_MAX_VARIABLE_NUMBER (999).
-  for (let i = 0; i < missingIds.length; i += 200) {
-    const chunk = missingIds.slice(i, i + 200);
+  for (let i = 0; i < stale.length; i += 200) {
+    const chunk = stale.slice(i, i + 200).map((row) => row.id);
     const fresh = await db
       .select(searchableColumns)
       .from(schema.cards)
@@ -330,13 +320,30 @@ export async function ensureSearchIndex(
 // Server-side keyword search matches the same stored index text
 // (rebuilding + backfilling only rows whose index version is
 // stale), so agent search and the client's local filter agree.
+//
+// 窄欄位篩選（2027-01-02 code review 殘餘項擴展性）：篩選
+// 本身只讀 id／category／已存索引文字／version（回填條件），
+// 不再全表全欄位讀取（背景全文、Email 草稿、照片鍵、裁切
+// 範圍、瘦身快取等篩選用不到的大欄位）；回傳篩選後的 id
+// 順序，呼叫端分頁後以 fetchFullCardsByIds／
+// fetchSummaryCardsByIds 只取該頁的列。標籤清單與 total
+// 仍需全表 category，一併由同一窄查詢取得。索引版本不符
+// 的列由 ensureSearchIndex 以 id 重讀可搜尋欄位回填
+// （常態無此類列）。
 export async function loadFilteredCards(
   ctx: Ctx,
   args: { query: string; category: string },
-) {
+): Promise<{ filteredIds: number[]; categories: string[]; total: number }> {
   const db = ctx.db<typeof schema>();
   const rows = await db
-    .select()
+    .select({
+      id: schema.cards.id,
+      category: schema.cards.category,
+      searchText: schema.cards.searchText,
+      backgroundText: schema.cards.backgroundText,
+      searchIndexVersion: schema.cards.searchIndexVersion,
+      version: schema.cards.version,
+    })
     .from(schema.cards)
     .orderBy(desc(schema.cards.createdAt), desc(schema.cards.id));
   // 標籤清單：拆出每張名片的全部已用標籤（category 以「、」
@@ -348,26 +355,85 @@ export async function loadFilteredCards(
   // 無關鍵字（匯出取全部、只篩標籤）不需索引文字，也不
   // 為此回填舊列——摘要載入會補。
   if (args.query.trim()) {
-    await ensureSearchIndex(
-      ctx,
-      rows,
-      new Map(rows.map((r) => [r.id, r])),
-    );
+    await ensureSearchIndex(ctx, rows);
   }
-  const filtered = rows.filter((r) => {
-    // 依任一標籤篩選：名片的標籤清單包含所選標籤即命中。
-    if (
-      args.category &&
-      !parseTags(normalizeTaiChar(r.category)).includes(
-        normalizeTaiChar(args.category.trim()),
-      )
-    ) {
-      return false;
-    }
-    return matchesSearchTexts(r, args.query);
-  });
-  return { filtered, categories, total: rows.length };
+  const filteredIds = rows
+    .filter((r) => {
+      // 依任一標籤篩選：名片的標籤清單包含所選標籤即命中。
+      if (
+        args.category &&
+        !parseTags(normalizeTaiChar(r.category)).includes(
+          normalizeTaiChar(args.category.trim()),
+        )
+      ) {
+        return false;
+      }
+      return matchesSearchTexts(r, args.query);
+    })
+    .map((r) => r.id);
+  return { filteredIds, categories, total: rows.length };
 }
+
+// 依 id 清單取列並還原輸入順序（篩選後分頁的那一頁）。
+// inArray 分批避開 SQLite 變數上限；篩選與取列之間被刪的
+// 名片直接缺席（該頁少一張，total/filteredTotal 以篩選
+// 當下為準，下次載入即一致），不捏造列。
+async function fetchRowsByIds<T extends { id: number }>(
+  ids: number[],
+  fetchChunk: (chunk: number[]) => Promise<T[]>,
+): Promise<T[]> {
+  if (ids.length === 0) return [];
+  const byId = new Map<number, T>();
+  for (let i = 0; i < ids.length; i += 200) {
+    const chunk = ids.slice(i, i + 200);
+    for (const row of await fetchChunk(chunk)) byId.set(row.id, row);
+  }
+  return ids.flatMap((id) => {
+    const row = byId.get(id);
+    return row ? [row] : [];
+  });
+}
+
+export async function fetchFullCardsByIds(
+  ctx: Ctx,
+  ids: number[],
+): Promise<(typeof schema.cards.$inferSelect)[]> {
+  const db = ctx.db<typeof schema>();
+  return fetchRowsByIds(ids, (chunk) =>
+    db.select().from(schema.cards).where(inArray(schema.cards.id, chunk)),
+  );
+}
+
+export async function fetchSummaryCardsByIds(
+  ctx: Ctx,
+  ids: number[],
+): Promise<SummaryRow[]> {
+  const db = ctx.db<typeof schema>();
+  return fetchRowsByIds(ids, (chunk) =>
+    db
+      .select(summaryColumns)
+      .from(schema.cards)
+      .where(inArray(schema.cards.id, chunk)),
+  );
+}
+
+// 匯入既有名片判定欄位集（2027-01-02 擴展性）：身分鍵與
+// 缺欄補齊需要 CardFields 全欄位（searchableColumns 已涵蓋
+// 大半，再補 Email 草稿），加上背景來源、照片鍵與
+// version（條件式寫入）／photoPending。不讀搜尋索引文字
+// （與備註／背景重複的大欄位）、裁切範圍、瘦身快取、
+// 背景查詢狀態與時間戳。
+export const importExistingColumns = {
+  ...searchableColumns,
+  emailSubject: schema.cards.emailSubject,
+  emailBody: schema.cards.emailBody,
+  backgroundSources: schema.cards.backgroundSources,
+  version: schema.cards.version,
+  imageBlobKey: schema.cards.imageBlobKey,
+  originalImageBlobKey: schema.cards.originalImageBlobKey,
+  thumbBlobKey: schema.cards.thumbBlobKey,
+  photoPending: schema.cards.photoPending,
+};
 
 // 分頁參數：不帶 limit/offset 時回第一頁（預設 100 張，上限
 // 500 張）；hasMore 為 true 時以回應的 nextOffset 取下一頁。

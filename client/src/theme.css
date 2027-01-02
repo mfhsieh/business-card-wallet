@@ -340,10 +340,30 @@ body {
    桌機兩者皆為 0，不受影響。浮在底部列上方的 toast（原
    bottom-safe-offset-24＝安全區＋96px）與筆劃索引（原
    bottom-safe-offset-28＝安全區＋112px）同步改用同一基準加
-   原偏移，與導覽列的間距維持不變。 */
+   原偏移，與導覽列的間距維持不變。
+
+   瀏覽器殼層底欄（2027-01-02 使用者「在app開啟，畫面
+   正常，如果用瀏覽器開啟，下方工具列會被擋住？」附截圖）：
+   手機瀏覽器開啟 Muse 網頁版時，殼層底部導覽列疊在
+   iframe 下方，主機卻只回報約 34px 安全區，上方預留
+   不足、工具列整列被蓋。browserShell.ts 偵測到
+   「iframe 嵌入＋手機瀏覽器＋主機未回報底欄高度」時設定
+   --browser-shell-bottom 與 data-browser-shell，下方三處
+   預留取它與主機值的較大者；App 內、桌機、直接開啟
+   不設定此變數，行為不變。燈箱工具列／對話框的
+   pb-safe 與根容器下內距（捲到底的內容留白）同步比照，
+   否則燈箱按鈕同樣被殼層底欄蓋住、頁尾內容捲不到底。
+
+   預留高度分瀏覽器分頁 62px／主畫面 standalone 96px
+   （2027-01-02 使用者「在瀏覽器及主畫面開啟的底部
+   工具列位置不對？」附截圖）：原一律 107px 是底欄截圖
+   總高，但底欄非整段疊在 iframe 上，工具列被推太高、
+   標籤下方多一大段空白；依截圖量測實際遮擋約 52／86px
+   加正常下內距 10px，量測與推導見 browserShell.ts。 */
 .pb-bottom-bar {
   padding-bottom: max(
     var(--bottom-padding, 0px),
+    var(--browser-shell-bottom, 0px),
     min(var(--twsa-safe-area-inset-bottom, 0px), 0.625rem)
   );
 }
@@ -351,6 +371,7 @@ body {
   bottom: calc(
     max(
         var(--bottom-padding, 0px),
+        var(--browser-shell-bottom, 0px),
         min(var(--twsa-safe-area-inset-bottom, 0px), 0.625rem)
       ) + 6rem
   );
@@ -359,24 +380,55 @@ body {
   bottom: calc(
     max(
         var(--bottom-padding, 0px),
+        var(--browser-shell-bottom, 0px),
         min(var(--twsa-safe-area-inset-bottom, 0px), 0.625rem)
       ) + 7rem
+  );
+}
+html[data-browser-shell="1"] .pb-safe {
+  padding-bottom: max(
+    var(--twsa-safe-area-inset-bottom, 0px),
+    var(--browser-shell-bottom, 0px)
+  );
+}
+html[data-browser-shell="1"]
+  .hatch-space-root[data-hatch-space-root] {
+  padding-bottom: max(
+    var(--bottom-padding, 0px),
+    var(--browser-shell-bottom, 0px),
+    var(--twsa-safe-area-inset-bottom, 0px)
   );
 }
 
 /* 主畫面捷徑（standalone）沒有 Muse 分頁列疊在頁面上，即使主機
    仍回報 --bottom-padding 也不預留，安全區一律封頂 10px——
    使用者截圖的空白正是這個情境。Muse App 內（非 standalone）
-   維持上方全數預留，標籤不被分頁列遮住。 */
+   維持上方全數預留，標籤不被分頁列遮住。例外：standalone
+   但被瀏覽器殼層 iframe 嵌入時（網頁版加到主畫面），殼層
+   底欄仍在，--browser-shell-bottom 預留照常生效，不被
+   本段封頂撤銷（該變數只在偵測到殼層底欄時設定）。 */
 @media (display-mode: standalone) {
   .pb-bottom-bar {
-    padding-bottom: min(var(--twsa-safe-area-inset-bottom, 0px), 0.625rem);
+    padding-bottom: max(
+      var(--browser-shell-bottom, 0px),
+      min(var(--twsa-safe-area-inset-bottom, 0px), 0.625rem)
+    );
   }
   .bottom-toast-offset {
-    bottom: calc(min(var(--twsa-safe-area-inset-bottom, 0px), 0.625rem) + 6rem);
+    bottom: calc(
+      max(
+          var(--browser-shell-bottom, 0px),
+          min(var(--twsa-safe-area-inset-bottom, 0px), 0.625rem)
+        ) + 6rem
+    );
   }
   .bottom-index-offset {
-    bottom: calc(min(var(--twsa-safe-area-inset-bottom, 0px), 0.625rem) + 7rem);
+    bottom: calc(
+      max(
+          var(--browser-shell-bottom, 0px),
+          min(var(--twsa-safe-area-inset-bottom, 0px), 0.625rem)
+        ) + 7rem
+    );
   }
 }
 

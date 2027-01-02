@@ -475,6 +475,27 @@ describe("openZipBackup (streaming)", () => {
     ]);
     expect(index.totalDeclaredBytes).toBeGreaterThan(4);
   });
+
+  test("local header name differing from central directory is corrupt", async () => {
+    // 同長度竄改第一個 entry 的 local 檔名（data.json →
+    // xata.json），central 目錄不動：讀取時比對不一致，
+    // 視為損壞而非把 bytes 當 data.json 讀入（2027-01-02）。
+    const blob = await flatBackupZip();
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    const nameAt = 30; // first local header: 30-byte fixed part, then name
+    expect(new TextDecoder().decode(bytes.subarray(nameAt, nameAt + 9))).toBe(
+      "data.json",
+    );
+    bytes[nameAt] = "x".charCodeAt(0);
+    const index = await openZipIndex(
+      new Blob([bytes as BlobPart], { type: "application/zip" }),
+    );
+    const dataEntry = index.entries.find((e) => e.name === "data.json");
+    expect(dataEntry).toBeDefined();
+    await expect(index.readEntry(dataEntry as never)).rejects.toThrow(
+      "損壞",
+    );
+  });
 });
 
 describe("backup import-limit pre-check (2026-12-28 review P1)", () => {

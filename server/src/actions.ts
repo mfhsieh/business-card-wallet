@@ -33,8 +33,9 @@ import { assertOwner, BACKGROUND_LIMIT, EMAIL_SUBJECT_LIMIT, EMAIL_BODY_LIMIT, N
 import { toCardOut, deriveStoredCard, deriveEnglishNameParts, englishNameOf, deriveCardFields, composeAddress, fillDistrictFromSameAddress, toRowValues, base64ToBytes } from "./deriveCard";
 import { recognizeSchema, recognizeCardImage } from "./recognize";
 import { type RecheckDiff, storedCardFields, compareCardFields } from "./recheckCompare";
-import { backgroundIndexText, ensureSearchIndex, loadFilteredCards, loadSummaryPage, listRequest, cardSummaryOut, pageMetaOut, searchableColumns, searchIndexColumns, type SummaryRow } from "./cardQuery";
+import { backgroundIndexText, ensureSearchIndex, fetchFullCardsByIds, fetchSummaryCardsByIds, importExistingColumns, loadFilteredCards, loadSummaryPage, listRequest, cardSummaryOut, pageMetaOut, searchableColumns, searchIndexColumns, type SummaryRow } from "./cardQuery";
 import { paginate } from "./pagination";
+import { cardIdentityKey } from "./importIdentity";
 import { type ImportPhotoIssue, type SanitizedImportCard, sanitizeImportCard, importCardLabel } from "./importSanitize";
 import {
   fitBackground,
@@ -66,7 +67,7 @@ import { makeThumbnailJpeg, restoredThumbnail } from "./thumbnail";
 import { stripPhotoMetadata, validatePhotoBytes } from "./photoValidate";
 import {
   assertMonthlyBackupCardCount,
-  BACKUP_VOLUME_TARGET_BYTES,
+  BackupVolumePlanner,
   buildBackupEntry,
   buildBackupVCard,
   createBackupZip,
@@ -295,12 +296,18 @@ export const Actions = {
     }),
     async handler(ctx, args) {
       assertOwner(ctx);
-      const { filtered, categories, total } = await loadFilteredCards(ctx, args);
-      const { page, filteredTotal, hasMore, nextOffset } = paginate(
-        filtered,
+      // 窄欄位篩選取 id 順序，分頁後只取該頁完整列
+      // （2027-01-02 擴展性，見 cardQuery.ts）。
+      const { filteredIds, categories, total } = await loadFilteredCards(
+        ctx,
+        args,
+      );
+      const { page: pageIds, filteredTotal, hasMore, nextOffset } = paginate(
+        filteredIds,
         args.limit,
         args.offset,
       );
+      const page = await fetchFullCardsByIds(ctx, pageIds);
       return {
         cards: await Promise.all(page.map((r) => toCardOut(ctx, r))),
         categories,
@@ -324,7 +331,8 @@ export const Actions = {
     async handler(ctx, args) {
       assertOwner(ctx);
       // 無篩選走摘要快速路徑（只 select 所需欄位、SQL 切頁）；
-      // 搜尋／分類篩選才全欄位讀取比對（2026-12-28 載入改善）。
+      // 搜尋／分類篩選走窄欄位篩選取 id、分頁後只取該頁
+      // 摘要列（2026-12-28 載入改善；2027-01-02 窄欄位）。
       const fast = await loadSummaryPage(ctx, args);
       let page: SummaryRow[];
       let categories: string[];
@@ -339,11 +347,9 @@ export const Actions = {
         const loaded = await loadFilteredCards(ctx, args);
         categories = loaded.categories;
         total = loaded.total;
-        ({ page, filteredTotal, hasMore, nextOffset } = paginate(
-          loaded.filtered,
-          args.limit,
-          args.offset,
-        ));
+        const paged = paginate(loaded.filteredIds, args.limit, args.offset);
+        ({ filteredTotal, hasMore, nextOffset } = paged);
+        page = await fetchSummaryCardsByIds(ctx, paged.page);
         // 只篩標籤（無關鍵字）時 loadFilteredCards 不回填
         // 索引；本頁摘要要帶索引文字，補齊本頁舊列。
         await ensureSearchIndex(ctx, page);
@@ -2187,66 +2193,15 @@ export const Actions = {
     async handler(ctx, args) {
       assertOwner(ctx);
       const db = ctx.db<typeof schema>();
-      const existing = await db.select().from(schema.cards);
-      const norm = (s: string) => s.replace(/[\s-]/g, "").toLowerCase();
-      // Duplicate = the same CARD, not the same person: 名片以張
-      // 為單位，同人第二張（不同公司／部門／職稱／聯絡方式）是
-      // 另一張名片，必須匯入。The identity key therefore covers
-      // the whole card identity — name + English name + company +
-      // department + title + every Email/phone/fax/URL (sorted, so
-      // entry order does not matter) + the full address parts;
-      // only a card matching on all of it counts as the same card.
-      // Re-importing the same backup produces the same key and is
-      // skipped; a different card of the same person (different
-      // company/title, or same company but different contact
-      // details) does not. The printed identity includes the name
-      // split, English name/company/department/title and tax id
-      // (2026-12-27 code review P1: cards differing only there
-      // were misjudged duplicates). Notes/background/category/
-      // email draft stay out of the key — annotations that may
-      // differ between a backup and a .vcf of the same card — but
-      // a duplicate import now fills them where the existing card
-      // is missing them instead of silently dropping them.
-      const sortedJoin = (values: string[]) => [...values].sort().join(",");
-      const cardKeyOf = (f: CardFields): string =>
-        [
-          norm(f.name),
-          norm(f.surname),
-          norm(f.givenName),
-          norm(f.middleName),
-          norm(f.namePrefix),
-          norm(f.nameSuffix),
-          norm(f.nameEn),
-          norm(f.surnameEn),
-          norm(f.givenNameEn),
-          norm(f.company),
-          norm(f.companyEn),
-          norm(f.department),
-          norm(f.departmentEn),
-          norm(f.title),
-          norm(f.titleEn),
-          norm(f.taxId),
-          sortedJoin(f.emails.map((entry) => norm(entry.value))),
-          sortedJoin(
-            f.phones.map(
-              (entry) =>
-                `${entry.type}:${phoneIdentityKey(entry.value)}:${norm(entry.ext)}`,
-            ),
-          ),
-          sortedJoin(
-            f.faxes.map(
-              (entry) => `${phoneIdentityKey(entry.value)}:${norm(entry.ext)}`,
-            ),
-          ),
-          sortedJoin(f.urls.map((entry) => norm(entry.value))),
-          norm(f.poBox),
-          norm(f.extendedAddress),
-          norm(f.streetAddress),
-          norm(f.district),
-          norm(f.city),
-          norm(f.postalCode),
-          norm(f.country),
-        ].join("|");
+      // 既有名片只讀匯入判定需要的欄位（2027-01-02 code
+      // review 殘餘項擴展性：原全表全欄位讀取，含搜尋索引
+      // 文字／裁切範圍／瘦身快取等匯入用不到的大欄位，
+      // 1,000 張後每批匯入都重讀整庫）。欄位集見 cardQuery
+      // 的 importExistingColumns；身分鍵規則見
+      // importIdentity.ts（同人不同名片照常匯入）。
+      const existing = await db
+        .select(importExistingColumns)
+        .from(schema.cards);
       // Identity key → the card already holding that identity,
       // with its photo state: a re-imported duplicate is skipped
       // only when nothing is missing — if the existing card lacks
@@ -2275,7 +2230,7 @@ export const Actions = {
       for (const row of existing) {
         const existingFields = storedCardFields(row);
         addressCandidates.push(existingFields);
-        const existingKey = cardKeyOf(existingFields);
+        const existingKey = cardIdentityKey(existingFields);
         if (!seen.has(existingKey)) {
           seen.set(existingKey, {
             id: row.id,
@@ -2747,7 +2702,7 @@ export const Actions = {
             skip(index, label, "缺姓名與公司");
             continue;
           }
-          const key = cardKeyOf(f);
+          const key = cardIdentityKey(f);
           const duplicate = seen.get(key);
           if (duplicate) {
             // Same card already held: skip it only when the
@@ -4536,12 +4491,14 @@ export const Actions = {
       };
 
       // 分卷打包（2026-12-28 剩餘 P1）：逐批處理名片、累積
-      // 目前卷，滿 BACKUP_VOLUME_TARGET_BYTES 就打包存卷並
-      // 釋放該卷照片 bytes，記憶體峰值約一卷大小，不隨總
-      // 張數成長（舊版全部照片＋整包 zip 同時在記憶體，
-      // 約 940 張同時撞 600MB 匯入上限與記憶體）。每卷是
-      // 完整獨立備份（data.json＋contacts.vcf＋該卷照片），
-      // 逐卷匯入即可還原全部；不縮原圖、不犧牲畫質。
+      // 目前卷，滿每卷目標大小就打包存卷並釋放該卷照片
+      // bytes，記憶體峰值約一卷大小，不隨總張數成長（舊版
+      // 全部照片＋整包 zip 同時在記憶體，約 940 張同時撞
+      // 600MB 匯入上限與記憶體）。每卷是完整獨立備份
+      // （data.json＋contacts.vcf＋該卷照片），逐卷匯入即可
+      // 還原全部；不縮原圖、不犧牲畫質。分卷規則唯一來源是
+      // monthlyBackup.ts 的 BackupVolumePlanner（2027-01-02
+      // 消除內聯重複邏輯）。
       type VolumeMeta = {
         blobKey: string;
         cardCount: number;
@@ -4552,12 +4509,11 @@ export const Actions = {
       const volumeMetas: VolumeMeta[] = [];
       const encoder = new TextEncoder();
       let volumeCards: BackupCardResult[] = [];
-      let volumeBytes = 0;
+      const volumePlanner = new BackupVolumePlanner();
       const flushVolume = async () => {
         if (volumeCards.length === 0 && volumeMetas.length > 0) return;
         const cardsInVolume = volumeCards;
         volumeCards = [];
-        volumeBytes = 0;
         const payload = {
           app: "名片快手",
           version: 4,
@@ -4633,17 +4589,13 @@ export const Actions = {
               result.zipEntries.reduce((sum, e) => sum + e.data.length, 0) +
               jsonByteLength(result.entry) +
               utf8ByteLength(result.vcf);
-            if (
-              volumeCards.length > 0 &&
-              volumeBytes + cardBytes > BACKUP_VOLUME_TARGET_BYTES
-            ) {
+            if (volumePlanner.beginCard(cardBytes)) {
               await flushVolume();
             }
             volumeCards.push(result);
-            volumeBytes += cardBytes;
           }
         }
-        await flushVolume();
+        if (volumePlanner.needsFinalFlush()) await flushVolume();
       } catch (error) {
         // 任一卷打包失敗：清掉本次已存的卷，既有備份保留不動。
         for (const meta of volumeMetas) {

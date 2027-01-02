@@ -3,7 +3,14 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { Component, StrictMode, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App";
+import { installBrowserShellBottomReserve } from "./browserShell";
 import "./theme.css";
+
+// 手機瀏覽器開啟 Muse 網頁版時，殼層底部導覽列疊在頁面
+// 下方但主機未回報其高度（2027-01-02 使用者截圖）：
+// 偵測到該情境才預留底欄高度，App 內／桌機／直接開啟
+// 不受影響（見 browserShell.ts）。
+installBrowserShellBottomReserve();
 
 // ErrorBoundary（2026-12-28 code review P2：無 ErrorBoundary，
 // render throw 白畫面丟佇列）：攔截渲染錯誤，顯示可讀訊息與

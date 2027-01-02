@@ -204,28 +204,52 @@ export function monthlyBackupFilename(parts: TaipeiDateParts): string {
 // 保留政策改以「期」計：最近 3 個月份的全部卷保留。
 export const BACKUP_VOLUME_TARGET_BYTES = 256 * 1024 * 1024;
 
-/** Group card payload sizes (photo entries + text estimate)
- * into consecutive volumes each within target bytes. A single
- * card larger than the target gets its own volume (the import
- * limit assert still guards the hard cap). */
-export function planBackupVolumes(
-  cardBytes: readonly number[],
-  targetBytes: number = BACKUP_VOLUME_TARGET_BYTES,
-): number[][] {
-  const volumes: number[][] = [];
-  let current: number[] = [];
-  let currentBytes = 0;
-  cardBytes.forEach((bytes, index) => {
-    if (current.length > 0 && currentBytes + bytes > targetBytes) {
-      volumes.push(current);
-      current = [];
-      currentBytes = 0;
+/** Streaming volume planner for createMonthlyBackup: cards are
+ * processed in batches and each volume is packed + stored as
+ * soon as it fills, so peak memory stays near one volume
+ * instead of the whole collection — the grouping rule therefore
+ * lives here as incremental state, not as a precomputed plan
+ * over every card's size (2027-01-02 code review 殘餘項：舊
+ * planBackupVolumes 全量分組函式無正式呼叫端，與 actions
+ * 內聯的串流分卷邏輯重複，改以本規劃器為唯一分卷規則）。
+ * A single card larger than the target gets its own volume
+ * (the import limit assert still guards the hard cap). */
+export class BackupVolumePlanner {
+  private currentCount = 0;
+  private currentBytes = 0;
+  private flushedVolumes = 0;
+
+  constructor(
+    private readonly targetBytes: number = BACKUP_VOLUME_TARGET_BYTES,
+  ) {}
+
+  /** Register the next card's payload size (photo entries +
+   * text estimate). Returns true when the caller must flush
+   * (pack + store) the current volume BEFORE adding this card:
+   * the current volume is non-empty and this card would push
+   * it past the target. The card is counted into the new
+   * volume either way. */
+  beginCard(cardBytes: number): boolean {
+    const flushFirst =
+      this.currentCount > 0 &&
+      this.currentBytes + cardBytes > this.targetBytes;
+    if (flushFirst) {
+      this.flushedVolumes++;
+      this.currentCount = 0;
+      this.currentBytes = 0;
     }
-    current.push(index);
-    currentBytes += bytes;
-  });
-  if (current.length > 0 || volumes.length === 0) volumes.push(current);
-  return volumes;
+    this.currentCount++;
+    this.currentBytes += cardBytes;
+    return flushFirst;
+  }
+
+  /** Whether a final flush is still owed after the last card:
+   * cards remain in the current volume, or no volume was ever
+   * flushed (empty collection still produces one empty volume,
+   * so the backup exists and imports as zero cards). */
+  needsFinalFlush(): boolean {
+    return this.currentCount > 0 || this.flushedVolumes === 0;
+  }
 }
 
 export function monthlyBackupVolumeFilename(
@@ -261,30 +285,10 @@ export function selectBackupVolumesToDelete<
   return rows.filter((row) => !keep.has(row.monthKey));
 }
 
-// Retention: keep the newest `keep` backups (createdAt desc, id
-// desc as tiebreak), return the rest for blob + row deletion.
-export function selectBackupsToDelete<T extends { id: number; createdAt: Date }>(
-  rows: T[],
-  keep: number = MONTHLY_BACKUP_KEEP,
-): T[] {
-  return [...rows]
-    .sort(
-      (a, b) =>
-        b.createdAt.getTime() - a.createdAt.getTime() || b.id - a.id,
-    )
-    .slice(keep);
-}
-
-// Next monthly_backups id, assigned explicitly on insert.
-// Drizzle emits `id = null` for an omitted autoincrement primary
-// key; plain SQLite accepts that and assigns the rowid, but the
-// production insert failed on the null id (2026-12-26 force run),
-// so the insert now always carries a concrete id (max + 1; the
-// table holds at most a handful of rows and creates are
-// single-owner, so no sequence table is needed).
-export function nextMonthlyBackupId(existingIds: number[]): number {
-  return existingIds.reduce((max, id) => Math.max(max, id), 0) + 1;
-}
+// （2027-01-02 code review 殘餘項刪除：舊 selectBackupsToDelete
+// 以「份數」保留已被上方 selectBackupVolumesToDelete 的
+// 「期數」保留取代；nextMonthlyBackupId 明確指定 id 的寫法
+// 已不用，卷列 insert 以 returning() 取回資料庫指派的 id。）
 
 // Monthly-backup zip blobs no row references any more (e.g. left
 // behind by a create that failed after the zip was stored).

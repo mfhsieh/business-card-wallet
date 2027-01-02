@@ -6,8 +6,7 @@
     "jpeg-js": "0.4.4",
     "lucide-react": "0.469.0",
     "react": "19.2.5",
-    "react-dom": "19.2.5",
-    "zod": "4.4.3"
+    "react-dom": "19.2.5"
   },
   "devDependencies": {
     "@types/bun": "1.4.2",

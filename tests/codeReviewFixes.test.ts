@@ -125,6 +125,14 @@ describe("code review fixes", () => {
           type: "work",
           value: "https://maps.google.com/@25.033,121.565,15z",
         },
+        // Whitespace / control characters anywhere: not a valid
+        // URI, the URL line is skipped entirely (2027-01-02).
+        { type: "work", value: "https://example.com/a b" },
+        { type: "home", value: "example .com" },
+        { type: "work", value: "https://example.com/\tpath" },
+        { type: "work", value: "https://example.com\r\nX-EVIL:1" },
+        // Percent-encoded space is a valid URI and exports.
+        { type: "home", value: "https://example.com/a%20b" },
       ],
       poBox: "",
       extendedAddress: "",
@@ -137,6 +145,10 @@ describe("code review fixes", () => {
       category: "",
     });
     expect(vcf).toContain("URL;TYPE=WORK:https://maps.google.com/@25.033,121.565,15z");
+    expect(vcf).toContain("URL;TYPE=HOME:https://example.com/a%20b");
+    expect(vcf).not.toContain("a b");
+    expect(vcf).not.toContain("example .com");
+    expect(vcf).not.toContain("\tpath");
     expect(vcf).not.toContain("X-EVIL");
     expect(vcf).toContain("EMAIL;TYPE=INTERNET,WORK:ming@example.com");
   });

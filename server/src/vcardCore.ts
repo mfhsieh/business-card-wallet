@@ -81,8 +81,17 @@ function sanitizeVcardType(raw: string, fallback: string): string {
 
 function sanitizeVcardUri(raw: string): string {
   // RFC 2426 §3.6.8: URL is a URI value (not TEXT), so commas/semicolons
-  // must stay intact; only strip CR/LF and control characters.
-  return raw.trim().replace(/[\r\n\u0000-\u001f\u007f]+/g, "");
+  // must stay intact. A value containing whitespace or control
+  // characters anywhere (after trimming the ends) is not a valid
+  // URI — reject it (empty = caller skips the URL line) instead
+  // of stripping characters and exporting a mangled address
+  // (2027-01-02 code review 殘餘項：含空白的 URL 原樣匯出，
+  // 部分匯入端解析失敗或截斷；資料本身仍完整保留在名片與
+  // data.json 備份，只是不進 vCard/QR）。Percent-encoded
+  // forms (%20) contain no literal whitespace and pass.
+  const trimmed = raw.trim();
+  if (/[\s\u0000-\u001f\u007f]/.test(trimmed)) return "";
+  return trimmed;
 }
 
 export function buildVCardFromFields(

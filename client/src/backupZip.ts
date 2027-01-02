@@ -284,6 +284,22 @@ export async function openZipIndex(
     if (localView.getUint32(0, true) !== 0x04034b50) throw corruptError();
     const localNameLength = localView.getUint16(26, true);
     const localExtraLength = localView.getUint16(28, true);
+    // Local 與 central 檔名必須一致（2027-01-02 code review
+    // 殘餘項）：索引以 central 目錄為準挑檔、內容以 central
+    // 的 size/CRC 校驗，local 檔頭指向的若是另一個檔案
+    // （損壞或刻意竄改的 zip），兩邊不一致即視為損壞，
+    // 不把 A 檔名下的 bytes 當 B 檔讀入。比對解碼後字串：
+    // 同一組 bytes 兩邊解碼結果相同，非 UTF-8 檔名亦然。
+    const localNameStart = entry.localOffset + 30;
+    if (localNameStart + localNameLength > blob.size) throw corruptError();
+    const localName = decoder.decode(
+      new Uint8Array(
+        await blob
+          .slice(localNameStart, localNameStart + localNameLength)
+          .arrayBuffer(),
+      ),
+    );
+    if (localName !== entry.name) throw corruptError();
     const start = entry.localOffset + 30 + localNameLength + localExtraLength;
     const end = start + entry.compressedSize;
     if (end > blob.size) throw corruptError();

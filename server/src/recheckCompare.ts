@@ -4,7 +4,7 @@ import {
   phoneIdentityKey,
   toDisplayPhoneNumber,
 } from "./normalize";
-import { phoneEntry, faxEntry, contactEntry, cardFields, type CardFields, type CardRow, parseJsonArray } from "./cardSchema";
+import { phoneEntry, faxEntry, contactEntry, cardFields, type CardFields, parseJsonArray } from "./cardSchema";
 import { deriveCardFields } from "./deriveCard";
 import { type RecognizedFields } from "./recognize";
 
@@ -166,7 +166,21 @@ export function parseExtraInfoLines(text: string): {
   return lines;
 }
 
-export function storedCardFields(row: CardRow): CardFields {
+// 儲存列的欄位子集（2027-01-02 擴展性：匯入判定只讀
+// importExistingColumns 窄欄位，不再需要整列型別）：
+// CardFields 全欄位、typed entries 仍是儲存的 JSON 字串。
+// 整列（CardRow）同樣符合此形狀，重新辨識路徑不變。
+export type StoredCardFieldsRow = Omit<
+  CardFields,
+  "phones" | "faxes" | "emails" | "urls"
+> & {
+  phones: string;
+  faxes: string;
+  emails: string;
+  urls: string;
+};
+
+export function storedCardFields(row: StoredCardFieldsRow): CardFields {
   return deriveCardFields(
     {
       ...row,
