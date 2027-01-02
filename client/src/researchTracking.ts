@@ -27,7 +27,10 @@ export interface ResearchEntry {
   // "kept") — shown as 查無新資料、已保留原背景， not an error
   // (2026-12-26 兩張名片 re-queries read as 錯誤 when this
   // outcome shared the failed marker).
-  phase: "pending" | "failed" | "kept";
+  // "stale" = identity fields changed after the background was
+  // researched (server status "stale", M3 residual): shown as
+  // 名片資訊已變更，背景可能過期，建議重新查詢.
+  phase: "pending" | "failed" | "kept" | "stale";
   // True once the query is known to be in the deep phase
   // (server status "pending"): its timeout window is far longer
   // than the inline quick search's, because a burst of deep
@@ -186,6 +189,15 @@ export function mergeLoadedCardResearch(
       startedAt: card.startedAt,
       phase: "pending",
       deep: card.status === "pending",
+    });
+  }
+  if (card.status === "stale") {
+    return upsertResearchEntry(entries, {
+      id: card.id,
+      label: card.label,
+      baseline: card.baseline,
+      startedAt: now,
+      phase: "stale",
     });
   }
   if (card.status === "kept") {

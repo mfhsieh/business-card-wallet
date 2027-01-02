@@ -213,7 +213,11 @@ export function isCorroboratedPersonHit(hit: {
     hit.titleHit && title.length >= 3 && !GENERIC_TITLES.has(title);
   if (specificTitle) return true;
   if (!hit.deptHit) return false;
-  // A generic department alone (資訊部 etc.) does not identify
-  // the same person; it needs a title hit as a second signal.
-  return isSpecificDepartment(hit.department ?? "") || hit.titleHit;
+  // Department alone never corroborates (M11 residual): even a
+  // specific unit name (資訊安全處) exists in many
+  // organisations, so a same-name person there is not this
+  // person. It counts only together with a title hit; a
+  // specific title already returned above, so this is the
+  // generic-title + department combination.
+  return hit.titleHit;
 }

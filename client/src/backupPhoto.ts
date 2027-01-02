@@ -1,5 +1,5 @@
 // 備份照片計畫、匯入重建與匯出壓縮（原 App.tsx 拆分，行為不變）。
-import { canvasToJpeg, cropCanvasToQuad, detectCardQuadInCanvas, enhanceCardCanvas, imageSourceToCanvas, type CardPoint } from "./imageCorrection";
+import { canvasToJpeg, cropCanvasToQuad, detectCardQuadInCanvas, enhanceCardCanvas, imageSourceToCanvas, photoHeaderDimensions, type CardPoint } from "./imageCorrection";
 import { type ImportCardPayload, type NormalizedImport } from "./importParse";
 
 // --- Backup v3/v4: original photo + cropQuad only ------------------
@@ -13,8 +13,11 @@ import { type ImportCardPayload, type NormalizedImport } from "./importParse";
 // export saw. Verified 2026-12-25 against the 66 saved cards:
 // 64 of 65 with an original re-derived and matched (near-zero colour diff), 1 fell back to storing both photos.
 
-const FRAMING_THUMB_WIDTH = 400;
-const FRAMING_BLOCK_SIZE = 20;
+import {
+  FRAMING_BLOCK_SIZE,
+  FRAMING_THUMB_WIDTH,
+  framingMetricsPass,
+} from "../../server/src/framingThresholds";
 
 function colorThumb(
   canvas: HTMLCanvasElement,
@@ -79,8 +82,9 @@ export function framingMetrics(
 }
 
 export function sameFraming(a: HTMLCanvasElement, b: HTMLCanvasElement): boolean {
-  const metrics = framingMetrics(a, b);
-  return metrics !== null && metrics.mean <= 5 && metrics.blockMax <= 15;
+  // Same thresholds as the monthly backup (framingThresholds.ts):
+  // client export previously allowed blockMax<=15 vs server 12.
+  return framingMetricsPass(framingMetrics(a, b));
 }
 
 export function downscaleCanvas(source: HTMLCanvasElement, maxSide: number): HTMLCanvasElement {
@@ -197,7 +201,9 @@ export async function prepareImportImages(
 ): Promise<ImportCardPayload[]> {
   const prepared: ImportCardPayload[] = [];
   for (const card of cards) {
-    const { displayIsOriginal, ...payload } = card;
+    const { displayIsOriginal, truncatedFields: _truncated, ...payload } =
+      card;
+    void _truncated;
     if (!payload.imageBase64 && payload.originalImageBase64) {
       let rebuilt: string | null = null;
       if (payload.cropQuad && !displayIsOriginal) {
@@ -234,6 +240,53 @@ export async function prepareImportImages(
       }
       payload.imageBase64 = rebuilt || payload.originalImageBase64;
       payload.imageMimeType = "image/jpeg";
+    }
+    // Legacy 25–60 MP photos: the server refuses >25 MP /
+    // >8000px, so downscale to a 4000px long edge here and
+    // report it via photoIssues instead of losing the photo
+    // outright (2027-01-02 review residual). Header dims
+    // decide; undecodable photos keep the server's verdict.
+    for (const kind of ["image", "original"] as const) {
+      const base64 =
+        kind === "image" ? payload.imageBase64 : payload.originalImageBase64;
+      if (!base64) continue;
+      const header = photoHeaderDimensions(
+        base64ToUint8Array(base64.slice(0, 349_992)),
+      );
+      if (
+        !header ||
+        (header.width * header.height <= 25_000_000 &&
+          header.width <= 8_000 &&
+          header.height <= 8_000)
+      ) {
+        continue;
+      }
+      try {
+        const mime =
+          kind === "image"
+            ? (payload.imageMimeType ?? "image/jpeg")
+            : "image/jpeg";
+        const source = await imageSourceToCanvas(
+          `data:${mime};base64,${base64}`,
+        );
+        const scaled = downscaleCanvas(source, 4000);
+        const encoded = canvasToJpeg(scaled).dataBase64;
+        if (kind === "image") {
+          payload.imageBase64 = encoded;
+          payload.imageMimeType = "image/jpeg";
+        } else {
+          payload.originalImageBase64 = encoded;
+        }
+        payload.photoIssues = [
+          ...(payload.photoIssues ?? []),
+          {
+            kind: kind === "image" ? "display" : "original",
+            reason: "照片尺寸過大，已縮小後匯入",
+          },
+        ];
+      } catch {
+        // Keep the original bytes; the server reports refusal.
+      }
     }
     prepared.push(payload);
     // Yield so the spinner keeps animating through a large backup.

@@ -177,7 +177,7 @@ export const cards = sqliteTable("cards", {
   // re-verifies within the backup's time budget.
   slimPlanCache: text("slim_plan_cache").notNull().default(""),
   // 預先準備的本機搜尋索引 (2027-01-02 user「預先準備索引：
-  // 存成欄位，異動時更新」, after load timing on 440 cards
+  // 存成欄位，異動時更新」, after load timing on a few hundred cards
   // showed server-side index assembly at 946 ms summed across
   // pages / 271 ms slowest page on every open): searchText is
   // the field text and backgroundText the background summary,
@@ -237,6 +237,15 @@ export const monthlyBackups = sqliteTable("monthly_backups", {
   cardCount: integer("card_count").notNull().default(0),
   sizeBytes: integer("size_bytes").notNull().default(0),
   photosMissing: integer("photos_missing").notNull().default(0),
+  // Missing-photo identities for this volume, JSON array of
+  // "cardId:kind:blobKey" (2027-01-02 review residual H2:
+  // comparing counts alone let an equal-count rebuild missing
+  // different photos replace the stored period). Every missing
+  // file counts (original/display/thumbnail separately).
+  // "[]" on legacy rows = identity unknown; replacement then
+  // requires a complete new period. See monthlyBackup.ts
+  // shouldReplaceMonthlyBackupByIdentity.
+  missingPhotos: text("missing_photos").notNull().default("[]"),
   // SHA-256 (hex) of the stored zip, recorded at create time so
   // the client can verify the assembled download is exactly the
   // recorded snapshot (2026-12-27 code review P1: chunked

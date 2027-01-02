@@ -194,6 +194,60 @@ function assertPhotoDimensions(width: number, height: number): void {
   }
 }
 
+/** Read pixel dimensions from the file header (PNG IHDR /
+ * JPEG SOF) without decoding, so an oversized photo is
+ * refused before the browser allocates a full-size bitmap
+ * (2027-01-02 review residual: the size check ran after
+ * decode). Returns null when the header is not recognised —
+ * the post-decode check still applies then. */
+export function photoHeaderDimensions(
+  bytes: Uint8Array,
+): { width: number; height: number } | null {
+  // PNG: 8-byte signature, IHDR length+type, width/height BE.
+  if (
+    bytes.length >= 24 &&
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47
+  ) {
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
+    return { width: view.getUint32(16), height: view.getUint32(20) };
+  }
+  // JPEG: scan markers for a Start-Of-Frame segment.
+  if (bytes.length >= 4 && bytes[0] === 0xff && bytes[1] === 0xd8) {
+    let offset = 2;
+    while (offset + 9 < bytes.length) {
+      if (bytes[offset] !== 0xff) return null;
+      const marker = bytes[offset + 1] ?? 0;
+      // Standalone markers carry no length.
+      if (marker === 0xd8 || (marker >= 0xd0 && marker <= 0xd7)) {
+        offset += 2;
+        continue;
+      }
+      const length =
+        ((bytes[offset + 2] ?? 0) << 8) | (bytes[offset + 3] ?? 0);
+      if (length < 2) return null;
+      const isSof =
+        marker >= 0xc0 &&
+        marker <= 0xcf &&
+        marker !== 0xc4 &&
+        marker !== 0xc8 &&
+        marker !== 0xcc;
+      if (isSof) {
+        const height =
+          ((bytes[offset + 5] ?? 0) << 8) | (bytes[offset + 6] ?? 0);
+        const width =
+          ((bytes[offset + 7] ?? 0) << 8) | (bytes[offset + 8] ?? 0);
+        return { width, height };
+      }
+      if (marker === 0xda) return null; // SOS: no SOF before scan data
+      offset += 2 + length;
+    }
+  }
+  return null;
+}
+
 function loadImage(src: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
     const img = new Image();
@@ -215,6 +269,11 @@ export async function fileToCanvas(
       "這張照片檔案過大（超過 32 MB），無法處理，請改用較小的照片或直接拍照。",
     );
   }
+  // Header pre-check: refuse oversized dimensions before decode.
+  const header = photoHeaderDimensions(
+    new Uint8Array(await file.slice(0, 256 * 1024).arrayBuffer()),
+  );
+  if (header) assertPhotoDimensions(header.width, header.height);
   const objectUrl = URL.createObjectURL(file);
   try {
     const img = await loadImage(objectUrl);

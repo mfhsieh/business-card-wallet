@@ -155,18 +155,35 @@ export async function openZipIndex(
   }
   if (blob.size < 22) throw corruptError();
   // Locate the end-of-central-directory record (comment up to
-  // 64 KB) in the tail slice only.
-  const tailStart = Math.max(0, blob.size - 22 - 0xffff);
+  // 64 KB) in the tail slice only. Trailing zero padding up
+  // to 1 MB is tolerated (some transfer tools pad files;
+  // 2027-01-02 review residual) — anything else after the
+  // EOCD still fails, and every central-directory check below
+  // is unchanged.
+  const MAX_TRAILING_PADDING = 1024 * 1024;
+  const tailStart = Math.max(
+    0,
+    blob.size - 22 - 0xffff - MAX_TRAILING_PADDING,
+  );
   const tail = new Uint8Array(
     await blob.slice(tailStart, blob.size).arrayBuffer(),
   );
   const tailView = new DataView(tail.buffer, tail.byteOffset, tail.byteLength);
   let eocd = -1; // absolute offset
   for (let i = tail.length - 22; i >= 0; i--) {
-    if (
-      tailView.getUint32(i, true) === 0x06054b50 &&
-      tailStart + i + 22 + tailView.getUint16(i + 20, true) === blob.size
-    ) {
+    if (tailView.getUint32(i, true) !== 0x06054b50) continue;
+    const end = tailStart + i + 22 + tailView.getUint16(i + 20, true);
+    if (end > blob.size) continue;
+    const padding = blob.size - end;
+    if (padding > MAX_TRAILING_PADDING) continue;
+    let allZero = true;
+    for (let j = end - tailStart; j < tail.length; j++) {
+      if (tail[j] !== 0) {
+        allZero = false;
+        break;
+      }
+    }
+    if (allZero) {
       eocd = tailStart + i;
       break;
     }

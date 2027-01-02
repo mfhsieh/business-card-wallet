@@ -321,19 +321,40 @@ export async function deleteSenderHistoryItem(
   return profile;
 }
 
+// Merge values used for a draft into the stored profile. A
+// blank field means "not supplied" (an agent drafting without
+// a signature), never "clear it": it keeps the stored current
+// value and adds no history (2027-01-02 review residual — a
+// signature-less draft silently erased the saved signature).
+// Explicit clearing stays possible via saveSenderField, which
+// is the user editing the field themselves.
+export function mergeSenderValues(
+  profile: SenderProfileData,
+  values: SenderValues,
+): SenderProfileData {
+  let merged = profile;
+  for (const field of SENDER_FIELDS) {
+    if (!normalizeSenderValue(field, values[field])) continue;
+    merged = applySenderField(merged, field, values[field], true);
+  }
+  return merged;
+}
+
 // Record the signature actually used to draft a follow-up email:
-// all three current values plus a history entry per non-blank
+// non-blank current values plus a history entry per non-blank
 // field. Runs inside draftEmail so the values are retained even if
-// the client's own blur-save never landed.
+// the client's own blur-save never landed. Returns the effective
+// profile so a blank-supplied draft can still sign with the
+// stored signature.
 export async function recordSenderValues(
   ctx: Ctx,
   values: SenderValues,
 ): Promise<SenderProfileData> {
   const row = await readSenderProfileRow(ctx);
-  let profile = row ? rowToSenderProfile(row) : emptySenderProfile();
-  for (const field of SENDER_FIELDS) {
-    profile = applySenderField(profile, field, values[field], true);
-  }
+  const profile = mergeSenderValues(
+    row ? rowToSenderProfile(row) : emptySenderProfile(),
+    values,
+  );
   if (row) {
     const db = ctx.db<typeof schema>();
     await db
@@ -344,10 +365,7 @@ export async function recordSenderValues(
   }
   const stored = await insertSenderProfileIfAbsent(ctx, profile);
   if (stored === profile) return stored;
-  let merged = stored;
-  for (const field of SENDER_FIELDS) {
-    merged = applySenderField(merged, field, values[field], true);
-  }
+  const merged = mergeSenderValues(stored, values);
   const db = ctx.db<typeof schema>();
   await db
     .update(schema.senderProfile)

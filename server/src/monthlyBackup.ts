@@ -53,6 +53,11 @@ import { toStoredPhoneNumber } from "./normalize";
 import { monthlyBackupBlobKeyStoredAt } from "./monthlyBackupKey";
 import { validatePhotoBytes } from "./photoValidate";
 import { buildVCardFromFields } from "./vcardCore";
+import {
+  FRAMING_BLOCK_THRESHOLD,
+  FRAMING_MEAN_THRESHOLD,
+  framingMetricsPass,
+} from "./framingThresholds";
 
 export const MONTHLY_BACKUP_KEEP = 3;
 export const MONTHLY_BACKUP_TIME_ZONE = "Asia/Taipei";
@@ -214,32 +219,52 @@ export const BACKUP_VOLUME_TARGET_BYTES = 256 * 1024 * 1024;
  * 內聯的串流分卷邏輯重複，改以本規劃器為唯一分卷規則）。
  * A single card larger than the target gets its own volume
  * (the import limit assert still guards the hard cap). */
+// Per-entry import cap is 64 MiB (zipWriter BACKUP_MAX_ENTRY_BYTES):
+// a volume's data.json / contacts.vcf must each stay under it, not
+// just the volume total. Long notes/background/email fields made a
+// text entry able to pass the 256 MB volume target yet fail packing
+// (2027-01-02 review residual). Keep a safety margin for JSON
+// framing/escaping growth between estimate and packed bytes.
+export const BACKUP_TEXT_ENTRY_TARGET_BYTES = 60 * 1024 * 1024;
+
 export class BackupVolumePlanner {
   private currentCount = 0;
   private currentBytes = 0;
+  private currentJsonBytes = 0;
+  private currentVcfBytes = 0;
   private flushedVolumes = 0;
 
   constructor(
     private readonly targetBytes: number = BACKUP_VOLUME_TARGET_BYTES,
+    private readonly textEntryTargetBytes: number = BACKUP_TEXT_ENTRY_TARGET_BYTES,
   ) {}
 
   /** Register the next card's payload size (photo entries +
-   * text estimate). Returns true when the caller must flush
-   * (pack + store) the current volume BEFORE adding this card:
-   * the current volume is non-empty and this card would push
-   * it past the target. The card is counted into the new
-   * volume either way. */
-  beginCard(cardBytes: number): boolean {
+   * text estimate, with the data.json / contacts.vcf shares
+   * tracked separately). Returns true when the caller must
+   * flush (pack + store) the current volume BEFORE adding
+   * this card: the current volume is non-empty and this card
+   * would push the volume, or either text entry, past its
+   * target. The card is counted into the new volume either
+   * way; a single card whose text alone passes the entry cap
+   * cannot be split further and packing reports it. */
+  beginCard(cardBytes: number, jsonBytes = 0, vcfBytes = 0): boolean {
     const flushFirst =
       this.currentCount > 0 &&
-      this.currentBytes + cardBytes > this.targetBytes;
+      (this.currentBytes + cardBytes > this.targetBytes ||
+        this.currentJsonBytes + jsonBytes > this.textEntryTargetBytes ||
+        this.currentVcfBytes + vcfBytes > this.textEntryTargetBytes);
     if (flushFirst) {
       this.flushedVolumes++;
       this.currentCount = 0;
       this.currentBytes = 0;
+      this.currentJsonBytes = 0;
+      this.currentVcfBytes = 0;
     }
     this.currentCount++;
     this.currentBytes += cardBytes;
+    this.currentJsonBytes += jsonBytes;
+    this.currentVcfBytes += vcfBytes;
     return flushFirst;
   }
 
@@ -365,7 +390,9 @@ export function assertMonthlyBackupCardCount(cardCount: number): void {
  * A transient blob failure must not replace a more complete
  * backup with a less complete one (2027-01-02 review H2).
  * With no existing period, even an incomplete first backup is
- * kept; with one, the new copy must miss no more photos. */
+ * kept; with one, the new copy must miss no more photos.
+ * Kept for count-only callers/tests; the action uses the
+ * identity-aware check below. */
 export function shouldReplaceMonthlyBackup(
   existingPhotosMissing: readonly number[],
   newPhotosMissing: number,
@@ -378,6 +405,46 @@ export function shouldReplaceMonthlyBackup(
   return newPhotosMissing <= existingMissing;
 }
 
+/** Identity-aware H2 check (residual: equal counts missing
+ * DIFFERENT photos still replaced, losing the old backup's
+ * unique photos). Missing photos are identified per card +
+ * kind + blob key (`missingPhotos` on each volume row). The
+ * new period may replace only when every photo it misses was
+ * already missing from the stored period — no newly-missing
+ * photo, whatever the counts. Legacy rows recorded only a
+ * count (identity unknown): then only a complete new period
+ * (nothing missing) may replace an incomplete legacy one. */
+export function shouldReplaceMonthlyBackupByIdentity(args: {
+  existingMissing: readonly string[];
+  existingMissingCount: number;
+  hasExisting: boolean;
+  newMissing: readonly string[];
+}): boolean {
+  if (!args.hasExisting) return true;
+  if (args.newMissing.length === 0) return true;
+  if (args.existingMissing.length === 0) {
+    // Stored period was complete, or legacy count-only with
+    // unknown identity: any newly missing photo loses data.
+    return false;
+  }
+  const existing = new Set(args.existingMissing);
+  return args.newMissing.every((key) => existing.has(key));
+}
+
+/** Parse a volume row's stored missing-photo identity list;
+ * corrupt/legacy values read as unknown (empty). */
+export function parseMissingPhotos(raw: string): string[] {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (item): item is string => typeof item === "string" && item !== "",
+    );
+  } catch {
+    return [];
+  }
+}
+
 // ---- Monthly-backup slimming: drop a derivable display photo ----
 
 // The monthly backup is the safety copy, so a display photo is
@@ -385,18 +452,14 @@ export function shouldReplaceMonthlyBackup(
 // overall AND in every local block (2027-01-02 review H1: a
 // whole-image grayscale mean can hide a small logo/number or
 // colour-only difference). Anything else keeps both photos.
-export const MONTHLY_SLIM_FRAMING_THRESHOLD = 5;
-export const MONTHLY_SLIM_BLOCK_THRESHOLD = 12;
+export const MONTHLY_SLIM_FRAMING_THRESHOLD = FRAMING_MEAN_THRESHOLD;
+export const MONTHLY_SLIM_BLOCK_THRESHOLD = FRAMING_BLOCK_THRESHOLD;
 export const SLIM_PLAN_ALGORITHM_VERSION = 2;
 
 function slimMetricsPass(
   metrics: ReturnType<typeof framingMetricsRgba>,
 ): boolean {
-  return (
-    metrics !== null &&
-    metrics.mean <= MONTHLY_SLIM_FRAMING_THRESHOLD &&
-    metrics.blockMax <= MONTHLY_SLIM_BLOCK_THRESHOLD
-  );
+  return framingMetricsPass(metrics);
 }
 
 // Per-run verification budget (2026-12-28 timeout fix): one

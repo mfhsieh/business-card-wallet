@@ -2578,7 +2578,7 @@ export function App() {
         expectedVersion: snapshot.expectedVersion,
         idempotencyKey: snapshot.idempotencyKey,
       }),
-    onSuccess: ({ id, duplicates, version, updatedAt }, snapshot) => {
+    onSuccess: ({ id, duplicates, version, updatedAt, replayed }, snapshot) => {
       if (snapshot.session === cardSessionRef.current) {
         setCardVersion(version);
         setCardUpdatedAt(updatedAt);
@@ -2589,7 +2589,9 @@ export function App() {
         ? `${snapshot.clearDraft ? "追蹤信草稿已清空" : "已儲存"}。注意：與既有名片「${duplicates.join("、")}」的 Email 或手機相同，可能是同一人。`
         : snapshot.clearDraft
           ? "追蹤信草稿已清空。"
-          : "已儲存到名片夾。";
+          : replayed
+            ? "已儲存到先前建立的同一張名片（未重複新增）。"
+            : "已儲存到名片夾。";
       logNav(
         "save-complete",
         `card=${id} sessionMatch=${snapshot.session === cardSessionRef.current} ` +
@@ -2879,10 +2881,17 @@ export function App() {
     skippedDetails: { index: number; label: string; reason: string }[];
     photosRestored: number;
     fieldsRestored: number;
+    mergedDetails: {
+      index: number;
+      label: string;
+      cardId: number;
+      filledFields: string[];
+    }[];
     photoFailed: number;
     photoFailedDetails: { index: number; label: string; reason: string }[];
     incomplete: number;
     incompletePhotos: number;
+    truncatedCards: number;
     photosStopped: boolean;
     failureReason: string;
   };
@@ -2892,10 +2901,12 @@ export function App() {
     skippedDetails: [],
     photosRestored: 0,
     fieldsRestored: 0,
+    mergedDetails: [],
     photoFailed: 0,
     photoFailedDetails: [],
     incomplete: 0,
     incompletePhotos: 0,
+    truncatedCards: 0,
     photosStopped: false,
     failureReason: "",
   });
@@ -2915,6 +2926,12 @@ export function App() {
       aggregate.imported += result.imported;
       aggregate.skipped += result.skipped;
       aggregate.fieldsRestored += result.fieldsRestored;
+      for (const detail of result.mergedDetails) {
+        aggregate.mergedDetails.push({
+          ...detail,
+          index: batchIndexes[detail.index] ?? detail.index,
+        });
+      }
       for (const detail of result.skippedDetails) {
         aggregate.skippedDetails.push({
           ...detail,
@@ -2944,10 +2961,12 @@ export function App() {
       skippedDetails,
       photosRestored,
       fieldsRestored,
+      mergedDetails,
       photoFailed,
       photoFailedDetails,
       incomplete,
       incompletePhotos,
+      truncatedCards,
       photosStopped,
       failureReason,
     } = aggregate;
@@ -2974,12 +2993,23 @@ export function App() {
       );
     }
     if (photosRestored > 0) parts.push(`補上照片 ${photosRestored} 張`);
-    if (fieldsRestored > 0) parts.push(`補齊欄位 ${fieldsRestored} 張`);
+    if (fieldsRestored > 0) {
+      const names = mergedDetails
+        .slice(0, 5)
+        .map((d) => d.label || `#${d.cardId}`)
+        .join("、");
+      parts.push(
+        `補齊欄位 ${fieldsRestored} 張${names ? `（併入既有：${names}${mergedDetails.length > 5 ? " 等" : ""}）` : ""}`,
+      );
+    }
     if (photoFailed > 0) {
       const reasonText = groupReasons(photoFailedDetails);
       parts.push(
         `照片匯入失敗 ${photoFailed} 張${reasonText ? `（${reasonText}）` : ""}${incompletePhotos > 0 ? "" : "，可重新匯入同一檔案補上"}`,
       );
+    }
+    if (truncatedCards > 0) {
+      parts.push(`${truncatedCards} 張的長欄位超過上限已截斷匯入`);
     }
     if (incomplete > 0) {
       parts.push(
@@ -3024,6 +3054,7 @@ export function App() {
     droppedPhotoIssuesAt: (
       index: number,
     ) => { kind: "display" | "original"; reason: string }[];
+    truncatedFieldsAt?: (index: number) => string[];
     releaseAt?: (index: number) => void;
   };
 
@@ -3103,6 +3134,11 @@ export function App() {
     // holds complete are not in needs either, but their dropped
     // copy loses nothing — hasPhotoExpect is true for them, so
     // only no-usable-photo cards report.
+    for (let index = 0; index < processed; index++) {
+      if ((source.truncatedFieldsAt?.(index) ?? []).length > 0) {
+        aggregate.truncatedCards++;
+      }
+    }
     const needIndexes = new Set(needs.map((need) => need.index));
     for (let index = 0; index < processed; index++) {
       if (needIndexes.has(index) || hasPhotoExpect(source.expectAt(index))) {
@@ -3224,6 +3260,7 @@ export function App() {
     (view === "edit" &&
       formMode === "manual" &&
       hasUnsavedDraft(fields, previewUrl !== null || pendingImage !== null)) ||
+    (view === "edit" && formMode !== "manual" && hasUnsavedEditChanges()) ||
     (view === "detail" && hasUnsavedDetailEdits());
   useEffect(() => {
     if (!workInProgress) return;
@@ -5003,6 +5040,17 @@ export function App() {
       ) {
         return;
       }
+      // A dialog/lightbox/crop editor is open: pasting must not
+      // swap the photo behind it (review residual).
+      if (
+        lightboxSrc ||
+        showCropEditor ||
+        document.querySelector(
+          '[aria-modal="true"], [role="dialog"][aria-label="檔案儲存"]',
+        )
+      ) {
+        return;
+      }
       const file = Array.from(event.clipboardData?.files ?? []).find((f) =>
         f.type.startsWith("image/"),
       );
@@ -5025,7 +5073,7 @@ export function App() {
     window.addEventListener("paste", onPaste);
     return () => window.removeEventListener("paste", onPaste);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [view, previewUrl, fields]);
+  }, [view, previewUrl, fields, lightboxSrc, showCropEditor]);
 
   // Click-time save snapshot: the previewed photo plus its pre-crop
   // original (only when the photo is changing; otherwise the stored
@@ -5207,10 +5255,36 @@ export function App() {
       );
       return;
     }
-    // Never save while a crop apply is still correcting orientation
-    // or a restore is still fetching the original bytes: the pending
-    // photo must be the final previewed result.
-    if (applyingCrop || restoringPhoto || savePreparingRef.current) return;
+    // Never save while any photo work is in flight (crop apply,
+    // restore, auto-correct, recognition, rotation): the pending
+    // photo/fields must be the final previewed result. The save
+    // buttons already disable on the same set; this guards the
+    // programmatic paths (clear-draft) too.
+    if (
+      applyingCrop ||
+      restoringPhoto ||
+      correcting ||
+      recognize.isPending ||
+      rotating ||
+      savePreparingRef.current
+    )
+      return;
+    // Over-limit prose (legacy rows load whole now) blocks the
+    // save with a clear message instead of silently truncating
+    // (2027-01-02 residual). Limits mirror server cardLimits.
+    const overLimit: string[] = [];
+    if (fields.notes.length > 20_000) overLimit.push("備註");
+    if (fields.background.length > 50_000) overLimit.push("背景資訊");
+    if (!clearDraft && fields.emailSubject.length > 1_000)
+      overLimit.push("信件主旨");
+    if (!clearDraft && fields.emailBody.length > 50_000)
+      overLimit.push("信件內文");
+    if (overLimit.length > 0) {
+      const message = `${overLimit.join("、")}超過長度上限，請刪減後再儲存（原文未被截斷）。`;
+      if (clearDraft) setNotice(message, NOTICE_ERROR_MS);
+      else setSaveError(message);
+      return;
+    }
     if (!fullName(fields) && !englishName(fields) && !fields.company.trim()) {
       if (clearDraft) {
         // saveError 只顯示在表單儲存列旁，追蹤信頁看不到，改用 toast。
@@ -6201,6 +6275,7 @@ export function App() {
         };
       },
       droppedPhotoIssuesAt: (index) => droppedIssues[index] ?? [],
+      truncatedFieldsAt: (index) => textCards[index]?.truncatedFields ?? [],
     });
   }
 
@@ -6237,6 +6312,7 @@ export function App() {
         photoExpect: expects[index] ?? null,
       }),
       droppedPhotoIssuesAt: (index) => held[index]?.photoIssues ?? [],
+      truncatedFieldsAt: (index) => held[index]?.truncatedFields ?? [],
       releaseAt: (index) => {
         held[index] = null;
       },
@@ -6462,6 +6538,27 @@ export function App() {
   // Unsaved detail-tab edits （背景摘要／追蹤信主旨內文／未草擬的
   // 寫信目的）: leaving the detail view must not silently discard
   // them. A cleared purpose is not an edit worth protecting.
+  // Edit-view unsaved changes vs the beginEdit snapshot
+  // (beforeunload residual: only manual drafts and detail
+  // edits were protected, an edited existing card was not).
+  // Confirm mode has no snapshot — its recognised fields are
+  // unsaved work by definition when non-blank.
+  function hasUnsavedEditChanges(): boolean {
+    const snapshot = editSnapshotRef.current;
+    if (!snapshot || snapshot.cardId !== cardId) {
+      return hasUnsavedDraft(
+        fields,
+        previewUrl !== null || pendingImage !== null,
+      );
+    }
+    return (
+      JSON.stringify(fields) !== JSON.stringify(snapshot.fields) ||
+      previewUrl !== snapshot.previewUrl ||
+      pendingImage !== snapshot.pendingImage ||
+      photoRemoved !== snapshot.photoRemoved
+    );
+  }
+
   function hasUnsavedDetailEdits(): boolean {
     const baseline = detailBaselineRef.current;
     if (!baseline || baseline.cardId !== cardId) return false;
@@ -7044,7 +7141,7 @@ export function App() {
             僅滑鼠裝置渲染（tagArrowsEnabled），觸控裝置
             不渲染、不佔位，捲動區用滿寬度靠滑動。
             右側不再比照列表預留 pr-8／sm:pr-10 溝槽：
-            筆劃索引藥丸寬 30px、距主欄右緣 2px，本區段
+            筆劃索引藥丸寬 36px（按鈕 32px，2027-01-02 觸控目標補強；高度仍 flex 收縮容納多項目）、距主欄右緣 2px，本區段
             右緣距主欄 24px（主欄 px-4＋區段 mx-2），索引
             只侵入區段右側 8px，故 pr-3（12px）即留 4px
             間隔，標籤與右箭頭都不鑽到索引條底下；無索引
@@ -7407,7 +7504,7 @@ export function App() {
                           ? 11
                           : 12,
                   }}
-                  className={`tnum flex h-7 w-7 shrink items-center justify-center rounded-full font-black leading-none ${
+                  className={`tnum flex h-7 w-8 shrink items-center justify-center rounded-full font-black leading-none ${
                     activeIndex === entry.indexKey
                       ? "bg-[var(--accent)] text-[var(--on-accent)]"
                       : "text-[var(--dim)]"
@@ -8875,7 +8972,9 @@ export function App() {
                 ? "深入查詢中，完成後自動更新通知；等太久可按重新查詢。"
                 : deepResearch.phase === "kept"
                   ? "查無新資料，保留先前結果；可重新查詢。"
-                  : "上次查詢未完成，保留先前結果；可重新查詢。"}
+                  : deepResearch.phase === "stale"
+                    ? "名片資訊已變更，背景可能過期，建議重新查詢。"
+                    : "上次查詢未完成，保留先前結果；可重新查詢。"}
             </p>
           )}
           {fields.background ? (

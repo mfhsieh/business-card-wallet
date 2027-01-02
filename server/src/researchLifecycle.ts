@@ -149,6 +149,55 @@ export function researchSupersededByFieldChange(
   );
 }
 
+/** Completed-background staleness (M3 residual): identity
+ * fields changed after the background was researched, the
+ * background text itself was not edited in the same save, and
+ * a substantive background exists — mark it "stale" so the UI
+ * can say it may be outdated instead of presenting it as
+ * current. Editing the background text by hand clears
+ * staleness (the user owns the text then); in-flight statuses
+ * are handled by the supersede path, never marked stale. */
+export function backgroundStaleAfterSave(args: {
+  before: ResearchIdentityFields;
+  after: ResearchIdentityFields;
+  status: string;
+  hasSubstantiveBackground: boolean;
+}): boolean {
+  if (isResearchInFlight(args.status)) return false;
+  if (!args.hasSubstantiveBackground) return false;
+  if (args.before.background.trim() !== args.after.background.trim()) {
+    return false;
+  }
+  // Identity change excluding the background itself.
+  return researchSupersededByFieldChange(
+    { ...args.before, background: "" },
+    { ...args.after, background: "" },
+  );
+}
+
+/** Race a promise against a deadline (background-research
+ * total budget, review low item): resolves to the fallback
+ * on timeout instead of waiting unboundedly. The underlying
+ * work is not cancelled (no abort channel), but the action
+ * stops waiting and moves to its fallback path. */
+export async function withTimeout<T>(
+  work: Promise<T>,
+  timeoutMs: number,
+  fallback: T,
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      work,
+      new Promise<T>((resolve) => {
+        timer = setTimeout(() => resolve(fallback), Math.max(0, timeoutMs));
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 export function supersedingResearchMarker(
   previousStartedAt: Date | null,
   now: Date,

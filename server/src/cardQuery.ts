@@ -1,6 +1,6 @@
 // 列表搜尋／篩選與分頁參數（原 actions.ts 拆分）。
 import { z, type Ctx } from "@hatch/space-sdk";
-import { and, desc, eq, inArray, ne, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, lte, ne, sql } from "drizzle-orm";
 import * as schema from "./schema";
 import {
   normalizeTaiChar,
@@ -341,17 +341,41 @@ export async function ensureSearchIndex(
 //   空／過期，SQL 預篩會漏，改走舊全表窄欄位路徑並
 //   ensureSearchIndex 回填（組字改版後的一次性成本，
 //   之後回到預篩）。只篩標籤不需索引，不受影響。
-// 標籤清單與 total 以 selectDistinct category＋count(*)
-// 取得（同摘要快速路徑），不再逐張 parseTags 全表。
+// 標籤清單與 total 以 groupBy category＋count(*) 取得
+// （同摘要快速路徑），不再逐張 parseTags 全表。
+async function resolveSnapshotMaxId(
+  ctx: Ctx,
+  snapshotMaxId: number | null | undefined,
+): Promise<number> {
+  if (snapshotMaxId) return snapshotMaxId;
+  const db = ctx.db<typeof schema>();
+  const rows = await db
+    .select({ maxId: sql<number>`coalesce(max(${schema.cards.id}), 0)` })
+    .from(schema.cards);
+  return rows[0]?.maxId ?? 0;
+}
+
 async function loadCategoriesAndTotal(
   ctx: Ctx,
+  snapshotMaxId: number,
 ): Promise<{ categories: string[]; total: number }> {
   const db = ctx.db<typeof schema>();
+  const withinSnapshot = lte(schema.cards.id, snapshotMaxId);
   const [countRows, categoryRows] = await Promise.all([
-    db.select({ n: sql<number>`count(*)` }).from(schema.cards),
     db
-      .selectDistinct({ category: schema.cards.category })
-      .from(schema.cards),
+      .select({ n: sql<number>`count(*)` })
+      .from(schema.cards)
+      .where(withinSnapshot),
+    // 以 groupBy 取相異 category 值：本空間 runtime 的
+    // SpaceDb 無 selectDistinct，repo 版亦同此寫法
+    // （2027-01-02 使用者「那為何 repo 不直接改成
+    // groupBy 就好？請改正」），live 與 repo 完全
+    // 一致，打包推送不再需要部署適配還原。
+    db
+      .select({ category: schema.cards.category })
+      .from(schema.cards)
+      .where(withinSnapshot)
+      .groupBy(schema.cards.category),
   ]);
   return {
     // 標籤清單：拆出全部已用標籤（category 以「、」串接，
@@ -364,9 +388,55 @@ async function loadCategoriesAndTotal(
   };
 }
 
+// Rebuild every stale-index row in batches (instead of the old
+// one-shot full-table JS fallback when any row was stale):
+// each batch reads only stale rows' narrow columns, rebuilds
+// and persists via ensureSearchIndex, then re-queries — a
+// concurrent edit that already refreshed a row drops it from
+// the stale set naturally. Returns false when stale rows
+// remain after the batch cap (write failures), so the caller
+// can fall back to exact JS filtering for that one read.
+export async function rebuildStaleSearchIndex(ctx: Ctx): Promise<boolean> {
+  const db = ctx.db<typeof schema>();
+  for (let round = 0; round < 100; round++) {
+    const stale = await db
+      .select({
+        id: schema.cards.id,
+        category: schema.cards.category,
+        searchText: schema.cards.searchText,
+        backgroundText: schema.cards.backgroundText,
+        searchIndexVersion: schema.cards.searchIndexVersion,
+        version: schema.cards.version,
+      })
+      .from(schema.cards)
+      .where(ne(schema.cards.searchIndexVersion, SEARCH_INDEX_VERSION))
+      .limit(200);
+    if (stale.length === 0) return true;
+    await ensureSearchIndex(ctx, stale);
+    // ensureSearchIndex swallows write failures (derived
+    // cache); if the same rows are still stale next round the
+    // loop cap ends and the caller falls back — never spin.
+    if (stale.length < 200) {
+      const remaining = await db
+        .select({ id: schema.cards.id })
+        .from(schema.cards)
+        .where(ne(schema.cards.searchIndexVersion, SEARCH_INDEX_VERSION))
+        .limit(1);
+      return remaining.length === 0;
+    }
+  }
+  return false;
+}
+
 export async function loadFilteredPage(
   ctx: Ctx,
-  args: { query: string; category: string; limit: number; offset: number },
+  args: {
+    query: string;
+    category: string;
+    limit: number;
+    offset: number;
+    snapshotMaxId?: number | null;
+  },
 ): Promise<{
   pageIds: number[];
   categories: string[];
@@ -374,59 +444,49 @@ export async function loadFilteredPage(
   filteredTotal: number;
   hasMore: boolean;
   nextOffset: number;
+  snapshotMaxId: number;
 }> {
   const db = ctx.db<typeof schema>();
   const parts = searchQueryParts(args.query);
   const tag = normalizeTaiChar(args.category.trim());
-  const { categories, total } = await loadCategoriesAndTotal(ctx);
-  const exactFilter = (r: {
-    category: string;
-    searchText: string;
-    backgroundText: string;
-  }): boolean => {
-    // 依任一標籤篩選：名片的標籤清單包含所選標籤即命中。
-    if (
-      tag &&
-      !parseTags(normalizeTaiChar(r.category)).includes(tag)
-    ) {
-      return false;
-    }
-    return matchesSearchTexts(r, args.query);
-  };
-  const pageOf = (filteredIds: number[]) => {
-    const { page, filteredTotal, hasMore, nextOffset } = paginate(
-      filteredIds,
-      args.limit,
-      args.offset,
-    );
-    return { pageIds: page, categories, total, filteredTotal, hasMore, nextOffset };
-  };
+  const snapshotMaxId = await resolveSnapshotMaxId(ctx, args.snapshotMaxId);
+  const { categories, total } = await loadCategoriesAndTotal(
+    ctx,
+    snapshotMaxId,
+  );
+  const withinSnapshot = lte(schema.cards.id, snapshotMaxId);
 
-  if (parts.length === 0 && !tag) {
-    const rows = await db
-      .select({ id: schema.cards.id })
-      .from(schema.cards)
-      .orderBy(desc(schema.cards.createdAt), desc(schema.cards.id))
-      .limit(args.limit)
-      .offset(args.offset);
-    const nextOffset = args.offset + rows.length;
-    return {
-      pageIds: rows.map((r) => r.id),
-      categories,
-      total,
-      filteredTotal: total,
-      hasMore: nextOffset < total,
-      nextOffset,
-    };
+  // Exact SQL filtering + pagination (2027-01-02 review
+  // residual M6: the filtered path loaded every candidate's
+  // index text into JS and paginated there). Keyword instr()
+  // on the stored index is already the exact semantics of
+  // matchesSearchTexts (each part in searchText or
+  // backgroundText); the tag check is made exact in SQL by
+  // delimiter-wrapping the normalised category, so 常用 does
+  // not match 常用品. instr() has no B-tree index — at this
+  // collection scale the scan is over narrow stored text and
+  // only the page's ids cross into JS; an FTS table would be
+  // the next step past tens of thousands of cards.
+  const conditions = [withinSnapshot];
+  if (tag) {
+    conditions.push(
+      sql`instr('、' || replace(replace(replace(${schema.cards.category}, '臺', '台'), ',', '、'), '，', '、') || '、', ${`、${tag}、`}) > 0`,
+    );
+  }
+  for (const part of parts) {
+    conditions.push(
+      sql`(instr(${schema.cards.searchText}, ${part}) > 0 or instr(${schema.cards.backgroundText}, ${part}) > 0)`,
+    );
   }
 
   if (parts.length > 0) {
-    const stale = await db
-      .select({ id: schema.cards.id })
-      .from(schema.cards)
-      .where(ne(schema.cards.searchIndexVersion, SEARCH_INDEX_VERSION))
-      .limit(1);
-    if (stale.length > 0) {
+    // Stored index may be empty/stale on pre-migration rows:
+    // rebuild stale rows in batches first, then filter in
+    // SQL. Only if rebuilding cannot complete (write
+    // failures) fall back to exact JS filtering over narrow
+    // columns for this one read.
+    const rebuilt = await rebuildStaleSearchIndex(ctx);
+    if (!rebuilt) {
       const rows = await db
         .select({
           id: schema.cards.id,
@@ -437,34 +497,57 @@ export async function loadFilteredPage(
           version: schema.cards.version,
         })
         .from(schema.cards)
+        .where(withinSnapshot)
         .orderBy(desc(schema.cards.createdAt), desc(schema.cards.id));
       await ensureSearchIndex(ctx, rows);
-      return pageOf(rows.filter(exactFilter).map((r) => r.id));
+      const filtered = rows.filter(
+        (r) =>
+          (!tag ||
+            parseTags(normalizeTaiChar(r.category)).includes(tag)) &&
+          matchesSearchTexts(r, args.query),
+      );
+      const { page, filteredTotal, hasMore, nextOffset } = paginate(
+        filtered.map((r) => r.id),
+        args.limit,
+        args.offset,
+      );
+      return {
+        pageIds: page,
+        categories,
+        total,
+        filteredTotal,
+        hasMore,
+        nextOffset,
+        snapshotMaxId,
+      };
     }
   }
 
-  const conditions = [];
-  if (tag) {
-    conditions.push(
-      sql`instr(replace(${schema.cards.category}, '臺', '台'), ${tag}) > 0`,
-    );
-  }
-  for (const part of parts) {
-    conditions.push(
-      sql`(instr(${schema.cards.searchText}, ${part}) > 0 or instr(${schema.cards.backgroundText}, ${part}) > 0)`,
-    );
-  }
-  const candidates = await db
-    .select({
-      id: schema.cards.id,
-      category: schema.cards.category,
-      searchText: schema.cards.searchText,
-      backgroundText: schema.cards.backgroundText,
-    })
-    .from(schema.cards)
-    .where(and(...conditions))
-    .orderBy(desc(schema.cards.createdAt), desc(schema.cards.id));
-  return pageOf(candidates.filter(exactFilter).map((r) => r.id));
+  const where = and(...conditions);
+  const [countRows, pageRows] = await Promise.all([
+    db
+      .select({ n: sql<number>`count(*)` })
+      .from(schema.cards)
+      .where(where),
+    db
+      .select({ id: schema.cards.id })
+      .from(schema.cards)
+      .where(where)
+      .orderBy(desc(schema.cards.createdAt), desc(schema.cards.id))
+      .limit(args.limit)
+      .offset(args.offset),
+  ]);
+  const filteredTotal = countRows[0]?.n ?? 0;
+  const nextOffset = args.offset + pageRows.length;
+  return {
+    pageIds: pageRows.map((r) => r.id),
+    categories,
+    total,
+    filteredTotal,
+    hasMore: nextOffset < filteredTotal,
+    nextOffset,
+    snapshotMaxId,
+  };
 }
 
 // 依 id 清單取列並還原輸入順序（篩選後分頁的那一頁）。
@@ -538,12 +621,20 @@ export const listRequest = z.object({
   category: z.string().max(200).default(""),
   limit: z.number().int().min(1).max(LIST_PAGE_MAX).default(LIST_PAGE_DEFAULT),
   offset: z.number().int().min(0).max(1_000_000).default(0),
+  // Pagination snapshot (review low item): the first page
+  // returns snapshotMaxId; later pages pass it back so cards
+  // inserted mid-load (higher ids, newest-first) cannot shift
+  // page boundaries into duplicates/gaps. Deletions/edits of
+  // existing rows can still move totals — assemblePagedCards
+  // on the client detects that and refetches.
+  snapshotMaxId: z.number().int().positive().nullable().default(null),
 });
 
 export const pageMetaOut = {
   filteredTotal: z.number(),
   hasMore: z.boolean(),
   nextOffset: z.number(),
+  snapshotMaxId: z.number(),
 };
 
 export const cardSummaryOut = z.object({
@@ -636,7 +727,13 @@ export type SummaryRow = {
 
 export async function loadSummaryPage(
   ctx: Ctx,
-  args: { query: string; category: string; limit: number; offset: number },
+  args: {
+    query: string;
+    category: string;
+    limit: number;
+    offset: number;
+    snapshotMaxId?: number | null;
+  },
 ): Promise<{
   page: SummaryRow[];
   categories: string[];
@@ -644,17 +741,20 @@ export async function loadSummaryPage(
   filteredTotal: number;
   hasMore: boolean;
   nextOffset: number;
+  snapshotMaxId: number;
 } | null> {
   if (args.query.trim() || args.category.trim()) return null;
   const db = ctx.db<typeof schema>();
+  const snapshotMaxId = await resolveSnapshotMaxId(ctx, args.snapshotMaxId);
   const [page, { categories, total }] = await Promise.all([
     db
       .select(summaryColumns)
       .from(schema.cards)
+      .where(lte(schema.cards.id, snapshotMaxId))
       .orderBy(desc(schema.cards.createdAt), desc(schema.cards.id))
       .limit(args.limit)
       .offset(args.offset),
-    loadCategoriesAndTotal(ctx),
+    loadCategoriesAndTotal(ctx, snapshotMaxId),
   ]);
   // 舊列／組字改版後的列在此重組回填（常態無此類列，索引
   // 直接讀已存欄位）；各頁平行載入時每頁只補自己那頁。
@@ -667,5 +767,6 @@ export async function loadSummaryPage(
     filteredTotal: total,
     hasMore: nextOffset < total,
     nextOffset,
+    snapshotMaxId,
   };
 }

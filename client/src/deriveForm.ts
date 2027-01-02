@@ -20,12 +20,6 @@ import {
 } from "../../server/src/normalize";
 import { type FormFields, type PhoneEntry, type View } from "./cardTypes";
 import { deriveEnglishNameParts } from "./nameUtils";
-import {
-  BACKGROUND_LIMIT,
-  EMAIL_BODY_LIMIT,
-  EMAIL_SUBJECT_LIMIT,
-  NOTES_LIMIT,
-} from "../../server/src/cardLimits";
 
 
 // 手動新增／確認名片資訊／編輯名片是同一張表單（CardForm.tsx），
@@ -480,16 +474,13 @@ export function deriveStructured(
     next.country = "台灣";
   }
   next.address = composeFullAddress(next);
-  // Prose fields truncate to the server storage limits on every
-  // path (mirrors deriveCardFields), so an overlong imported or
-  // inference-written value cannot fail the next save.
-  next.notes = next.notes.slice(0, NOTES_LIMIT);
-  next.background = separateBackgroundSections(next.background).slice(
-    0,
-    BACKGROUND_LIMIT,
-  );
-  next.emailSubject = next.emailSubject.slice(0, EMAIL_SUBJECT_LIMIT);
-  next.emailBody = next.emailBody.slice(0, EMAIL_BODY_LIMIT);
+  // Prose is NOT truncated here (2027-01-02 residual): loading
+  // a legacy over-limit card truncated it in the form, and
+  // saving wrote the truncation back, destroying the tail.
+  // The form keeps the whole text; performSave blocks saving
+  // an over-limit field with a clear message so the user
+  // trims it themselves. Background section spacing only.
+  next.background = separateBackgroundSections(next.background);
   return next;
 }
 

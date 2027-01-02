@@ -7,6 +7,13 @@
 // import the same module, like normalize.ts. Unit tests:
 // tests/imageEnhance.test.ts, tests/cardPhoto.test.ts.
 
+import {
+  FRAMING_BLOCK_SIZE,
+  FRAMING_BLOCK_THRESHOLD,
+  FRAMING_MEAN_THRESHOLD,
+  FRAMING_THUMB_WIDTH,
+} from "./framingThresholds";
+
 export type CardPoint = { x: number; y: number };
 
 export type RgbaImage = {
@@ -389,8 +396,6 @@ export function warpQuadRgba(
 // logo/number/colour patch from being averaged away by an
 // otherwise identical card. Thumbnails are 400px box averages;
 // blocks are 20×20 thumbnail pixels.
-const FRAMING_THUMB_WIDTH = 400;
-const FRAMING_BLOCK_SIZE = 20;
 
 function colorThumbRgba(image: RgbaImage): {
   rgb: Uint8Array;
@@ -485,12 +490,13 @@ export function framingDiffRgba(a: RgbaImage, b: RgbaImage): number | null {
 export function sameFramingRgba(
   a: RgbaImage,
   b: RgbaImage,
-  threshold = 5,
+  threshold = FRAMING_MEAN_THRESHOLD,
 ): boolean {
   const metrics = framingMetricsRgba(a, b);
   return (
     metrics !== null &&
     metrics.mean <= threshold &&
-    metrics.blockMax <= Math.max(12, threshold * 3)
+    metrics.blockMax <=
+      Math.max(FRAMING_BLOCK_THRESHOLD, threshold * 3)
   );
 }

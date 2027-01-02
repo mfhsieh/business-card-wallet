@@ -123,14 +123,16 @@ describe("isCorroboratedPersonHit", () => {
       }),
     ).toBe(false);
     expect(isCorroboratedPersonHit({ ...base, deptHit: true })).toBe(false);
-    // A specific department, or generic department + title, does.
+    // Even a specific department alone does not (M11 residual:
+    // 資訊安全處 exists in many organisations); department +
+    // title together does.
     expect(
       isCorroboratedPersonHit({
         ...base,
         deptHit: true,
         department: "數位金融發展處",
       }),
-    ).toBe(true);
+    ).toBe(false);
     expect(
       isCorroboratedPersonHit({
         ...base,

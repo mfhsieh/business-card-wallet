@@ -4,7 +4,17 @@
 import type { CardFields } from "./cardSchema";
 import { phoneIdentityKey } from "./normalize";
 
-const norm = (s: string) => s.replace(/[\s-]/g, "").toLowerCase();
+// Identity normalisation: whitespace/hyphens out, case folded,
+// full-width folded to half-width (NFKC), and 臺/台 unified —
+// the same card re-imported with 台北市 vs 臺北市 or full-width
+// Latin/digits is the same card, not a duplicate insert
+// (2027-01-02 review residual M2).
+const norm = (s: string) =>
+  s
+    .normalize("NFKC")
+    .replace(/臺/g, "台")
+    .replace(/[\s-]/g, "")
+    .toLowerCase();
 const sortedJoin = (values: string[]) => [...values].sort().join(",");
 
 /** Duplicate = the same CARD, not the same person: 名片以張
@@ -114,7 +124,14 @@ function contactsCompatible(
   const left = contactKeys(a, phoneLike);
   const right = contactKeys(b, phoneLike);
   if (left.size === 0 || right.size === 0) return true;
-  return [...left].some((key) => right.has(key));
+  // Subset, not mere intersection (M2 residual): a second card
+  // sharing only the company switchboard but carrying a
+  // different mobile/email is a different card. One side may
+  // hold extra entries the other lacks (filled on merge), but
+  // neither side may hold an entry the other contradicts.
+  const [smaller, larger] =
+    left.size <= right.size ? [left, right] : [right, left];
+  return [...smaller].every((key) => larger.has(key));
 }
 
 function hasStrongContactAnchor(a: CardFields, b: CardFields): boolean {
@@ -181,7 +198,28 @@ export function isCompatibleCardIdentity(
   const companyAnchor =
     norm(existing.company) !== "" &&
     norm(existing.company) === norm(incoming.company);
-  return companyAnchor || hasStrongContactAnchor(existing, incoming);
+  if (hasStrongContactAnchor(existing, incoming)) return true;
+  if (!companyAnchor) return false;
+  // Company + name alone is not enough (M2 residual): a
+  // same-name colleague card, or the same person's second
+  // card at the same company with fields missing, must not
+  // merge silently. Require one more agreeing printed field
+  // present on both sides (department/title/address part).
+  const corroborating = [
+    "department",
+    "title",
+    "departmentEn",
+    "titleEn",
+    "streetAddress",
+    "district",
+    "city",
+    "postalCode",
+  ] as const;
+  return corroborating.some(
+    (key) =>
+      norm(existing[key]) !== "" &&
+      norm(existing[key]) === norm(incoming[key]),
+  );
 }
 
 /** The one compatible candidate, or null when there is none or
@@ -224,23 +262,23 @@ function mergeContactEntries<
 export function mergeMissingCardFields(
   existing: CardFields,
   incoming: CardFields,
-): { merged: CardFields; filled: boolean } {
+): { merged: CardFields; filled: boolean; filledFields: string[] } {
   const merged: CardFields = { ...existing };
-  let filled = false;
+  const filledFields: string[] = [];
   for (const key of MERGE_SCALAR_KEYS) {
     if (!merged[key].trim() && incoming[key].trim()) {
       merged[key] = incoming[key];
-      filled = true;
+      filledFields.push(key);
     }
   }
   const phones = mergeContactEntries(existing.phones, incoming.phones, true);
   const faxes = mergeContactEntries(existing.faxes, incoming.faxes, true);
   const emails = mergeContactEntries(existing.emails, incoming.emails, false);
   const urls = mergeContactEntries(existing.urls, incoming.urls, false);
-  if (phones.length !== existing.phones.length) filled = true;
-  if (faxes.length !== existing.faxes.length) filled = true;
-  if (emails.length !== existing.emails.length) filled = true;
-  if (urls.length !== existing.urls.length) filled = true;
+  if (phones.length !== existing.phones.length) filledFields.push("phones");
+  if (faxes.length !== existing.faxes.length) filledFields.push("faxes");
+  if (emails.length !== existing.emails.length) filledFields.push("emails");
+  if (urls.length !== existing.urls.length) filledFields.push("urls");
   merged.phones = phones;
   merged.faxes = faxes;
   merged.emails = emails;
@@ -255,7 +293,7 @@ export function mergeMissingCardFields(
   const category = tags.join("、");
   if (category !== existing.category) {
     merged.category = category;
-    filled = true;
+    filledFields.push("category");
   }
-  return { merged, filled };
+  return { merged, filled: filledFields.length > 0, filledFields };
 }

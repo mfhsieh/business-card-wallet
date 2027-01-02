@@ -52,7 +52,9 @@ import {
   isResearchInFlight,
   isStaleResearch,
   isSupersededWrite,
+  backgroundStaleAfterSave,
   researchSupersededByFieldChange,
+  withTimeout,
   supersedingResearchMarker,
   PENDING_WINDOW_MS,
   researchWindowMs,
@@ -89,7 +91,8 @@ import {
   selectBackupVolumesToDelete,
   selectOrphanBackupBlobKeys,
   serializeSlimPlanCache,
-  shouldReplaceMonthlyBackup,
+  parseMissingPhotos,
+  shouldReplaceMonthlyBackupByIdentity,
   slimPlanCacheKey,
   taipeiDateParts,
   type MonthlyPhotoPlan,
@@ -315,8 +318,15 @@ export const Actions = {
       assertOwner(ctx);
       // SQL 預篩＋分頁取該頁 id，只取該頁完整列
       // （2027-01-02 擴展性，見 cardQuery.ts）。
-      const { pageIds, categories, total, filteredTotal, hasMore, nextOffset } =
-        await loadFilteredPage(ctx, args);
+      const {
+        pageIds,
+        categories,
+        total,
+        filteredTotal,
+        hasMore,
+        nextOffset,
+        snapshotMaxId,
+      } = await loadFilteredPage(ctx, args);
       const page = await fetchFullCardsByIds(ctx, pageIds);
       return {
         cards: await Promise.all(page.map((r) => toCardOut(ctx, r))),
@@ -325,6 +335,7 @@ export const Actions = {
         filteredTotal,
         hasMore,
         nextOffset,
+        snapshotMaxId,
       };
     },
   }),
@@ -350,14 +361,22 @@ export const Actions = {
       let filteredTotal: number;
       let hasMore: boolean;
       let nextOffset: number;
+      let snapshotMaxId: number;
       if (fast) {
-        ({ page, categories, total, filteredTotal, hasMore, nextOffset } =
-          fast);
+        ({
+          page,
+          categories,
+          total,
+          filteredTotal,
+          hasMore,
+          nextOffset,
+          snapshotMaxId,
+        } = fast);
       } else {
         const loaded = await loadFilteredPage(ctx, args);
         categories = loaded.categories;
         total = loaded.total;
-        ({ filteredTotal, hasMore, nextOffset } = loaded);
+        ({ filteredTotal, hasMore, nextOffset, snapshotMaxId } = loaded);
         page = await fetchSummaryCardsByIds(ctx, loaded.pageIds);
         // 只篩標籤（無關鍵字）時 loadFilteredPage 不回填
         // 索引；本頁摘要要帶索引文字，補齊本頁舊列。
@@ -460,6 +479,7 @@ export const Actions = {
         filteredTotal,
         hasMore,
         nextOffset,
+        snapshotMaxId,
       };
     },
   }),
@@ -1521,6 +1541,9 @@ export const Actions = {
       duplicates: z.array(z.string()),
       version: z.number(),
       updatedAt: z.string(),
+      // True when an idempotency-key replay applied this save
+      // to the card the first attempt created.
+      replayed: z.boolean(),
     }),
     async handler(ctx, args) {
       assertOwner(ctx);
@@ -1534,6 +1557,7 @@ export const Actions = {
       const now = new Date();
       let id = args.id;
       let expectedVersion = args.expectedVersion;
+      let replayed = false;
       let existing: CardRow | null = null;
       if (id) {
         const [row] = await db
@@ -1610,9 +1634,21 @@ export const Actions = {
             .from(schema.cards)
             .where(eq(schema.cards.id, replay.id));
           if (row) {
+            // A caller-supplied expectedVersion is honoured on
+            // replay too (review residual: replay overwrote it
+            // with the row version, bypassing the check).
+            if (
+              expectedVersion !== null &&
+              row.version !== expectedVersion
+            ) {
+              throw new Error(
+                "這張名片已在其他地方更新（背景查詢、追蹤信草稿或另一裝置），為避免覆寫新資料，本次未儲存。請重新開啟這張名片確認內容後再編輯。",
+              );
+            }
             id = row.id;
             existing = row;
             expectedVersion = row.version;
+            replayed = true;
           }
         }
       }
@@ -1791,17 +1827,31 @@ export const Actions = {
         // 「預先準備索引：存成欄位，異動時更新」）。
         const rowValues = toRowValues(f);
         const indexColumns = searchIndexColumns(rowValues);
+        const beforeFields = existing ? deriveStoredCard(existing) : null;
         const researchColumns =
-          existing &&
-          isResearchInFlight(existing.backgroundResearchStatus) &&
-          researchSupersededByFieldChange(deriveStoredCard(existing), f)
-            ? {
-                backgroundResearchStatus: "",
-                backgroundResearchStartedAt: supersedingResearchMarker(
-                  existing.backgroundResearchStartedAt,
-                  now,
-                ),
-              }
+          existing && beforeFields
+            ? isResearchInFlight(existing.backgroundResearchStatus) &&
+              researchSupersededByFieldChange(beforeFields, f)
+              ? {
+                  backgroundResearchStatus: "",
+                  backgroundResearchStartedAt: supersedingResearchMarker(
+                    existing.backgroundResearchStartedAt,
+                    now,
+                  ),
+                }
+              : backgroundStaleAfterSave({
+                    before: beforeFields,
+                    after: f,
+                    status: existing.backgroundResearchStatus,
+                    hasSubstantiveBackground:
+                      hasSubstantivePersonBackground(f.background),
+                  })
+                ? { backgroundResearchStatus: "stale" }
+                : existing.backgroundResearchStatus === "stale" &&
+                    beforeFields.background.trim() !== f.background.trim()
+                  ? // Hand-editing the background clears staleness.
+                    { backgroundResearchStatus: "" }
+                  : {}
             : {};
         if (id) {
           const updated = await db
@@ -1879,6 +1929,7 @@ export const Actions = {
               duplicates: [],
               version: winner.version,
               updatedAt: winner.updatedAt.toISOString(),
+              replayed: true,
             };
           }
         }
@@ -1967,6 +2018,7 @@ export const Actions = {
         duplicates,
         version: savedVersion,
         updatedAt: savedUpdatedAt.toISOString(),
+        replayed,
       };
     },
   }),
@@ -2192,6 +2244,18 @@ export const Actions = {
       // P1: duplicate identity ignored those fields and a
       // re-import only ever filled photos).
       fieldsRestored: z.number(),
+      // Merge trace (M2 residual): which existing card each
+      // compatible duplicate merged into and which fields were
+      // filled, so a mis-merge is discoverable from the report
+      // instead of silent.
+      mergedDetails: z.array(
+        z.object({
+          index: z.number(),
+          label: z.string(),
+          cardId: z.number(),
+          filledFields: z.array(z.string()),
+        }),
+      ),
       // Cards whose photo could not be stored (new imports and
       // duplicate photo fills alike) — never silently counted as
       // a clean success; details carry the reason per card.
@@ -2287,6 +2351,12 @@ export const Actions = {
       let imported = 0;
       let photosRestored = 0;
       let fieldsRestored = 0;
+      const mergedDetails: {
+        index: number;
+        label: string;
+        cardId: number;
+        filledFields: string[];
+      }[] = [];
       const photoNeeds: { index: number; cardId: number }[] = [];
       const skippedDetails: { index: number; label: string; reason: string }[] =
         [];
@@ -2795,8 +2865,11 @@ export const Actions = {
             // unions, and annotations. Existing values win; a
             // compatible-but-not-identical record reaches here
             // only through findUniqueCompatibleCard above.
-            const { merged, filled: mergedFilled } =
-              mergeMissingCardFields(duplicate.fields, f);
+            const {
+              merged,
+              filled: mergedFilled,
+              filledFields,
+            } = mergeMissingCardFields(duplicate.fields, f);
             let fieldFilled = mergedFilled;
             let mergedSources = duplicate.backgroundSources;
             if (!merged.background.trim() && f.background.trim()) {
@@ -2804,6 +2877,15 @@ export const Actions = {
               merged.background = aligned.background;
               mergedSources = aligned.sources;
               fieldFilled = true;
+              filledFields.push("background");
+            }
+            if (fieldFilled) {
+              mergedDetails.push({
+                index,
+                label,
+                cardId: duplicate.id,
+                filledFields,
+              });
             }
             // Text phase: no photo bytes travel, so canFill is
             // about the declaration instead — a duplicate still
@@ -2840,6 +2922,15 @@ export const Actions = {
                     now,
                   )
                 : null;
+              const staleBackground =
+                !researchMarker &&
+                backgroundStaleAfterSave({
+                  before: duplicate.fields,
+                  after: derived,
+                  status: duplicate.backgroundResearchStatus,
+                  hasSubstantiveBackground:
+                    hasSubstantivePersonBackground(derived.background),
+                });
               await conditionalCardUpdate(duplicate, {
                 ...derivedRow,
                 // 補入的欄位／背景同步進已存搜尋索引。
@@ -2850,11 +2941,15 @@ export const Actions = {
                       backgroundResearchStatus: "",
                       backgroundResearchStartedAt: researchMarker,
                     }
-                  : {}),
+                  : staleBackground
+                    ? { backgroundResearchStatus: "stale" }
+                    : {}),
               });
               if (researchMarker) {
                 duplicate.backgroundResearchStatus = "";
                 duplicate.backgroundResearchStartedAt = researchMarker;
+              } else if (staleBackground) {
+                duplicate.backgroundResearchStatus = "stale";
               }
               duplicate.fields = derived;
               duplicate.backgroundSources = mergedSources;
@@ -2998,6 +3093,7 @@ export const Actions = {
         skippedDetails,
         photosRestored,
         fieldsRestored,
+        mergedDetails,
         photoFailed: photoFailedDetails.length,
         photoFailedDetails,
         photosPending: photoNeeds.length,
@@ -3301,14 +3397,26 @@ export const Actions = {
         "moneydj.com",
         "cnyes.com",
       ];
-      const settled = await Promise.allSettled(
-        queries.map(async ({ query, personQuery }) => ({
-          personQuery,
-          found: await ctx.tool.web_search(query, {
-            language_code: "zh",
-            location: { timezone: "Asia/Taipei" },
-          }),
-        })),
+      // Total inline budget (review low item): searches get
+      // 60s together, summary inference gets what remains of
+      // ~150s; on timeout the flow falls through to deep
+      // research / kept instead of waiting unboundedly.
+      const researchDeadline = Date.now() + 150_000;
+      const settled = await withTimeout(
+        Promise.allSettled(
+          queries.map(async ({ query, personQuery }) => ({
+            personQuery,
+            found: await ctx.tool.web_search(query, {
+              language_code: "zh",
+              location: { timezone: "Asia/Taipei" },
+            }),
+          })),
+        ),
+        60_000,
+        [] as PromiseSettledResult<{
+          personQuery: boolean;
+          found: Awaited<ReturnType<typeof ctx.tool.web_search>>;
+        }>[],
       );
       for (const outcome of settled) {
         if (outcome.status !== "fulfilled") continue;
@@ -3617,21 +3725,27 @@ export const Actions = {
           .filter(Boolean)
           .join("\n");
       let summary: string;
+      const inferenceTimeoutSecs = () =>
+        Math.max(
+          15,
+          Math.min(120, Math.floor((researchDeadline - Date.now()) / 1000)),
+        );
       try {
         ({ summary } = await ctx.inference.complete(buildPrompt(false), {
           schema: summarySchema,
-          timeout_secs: 120,
+          timeout_secs: inferenceTimeoutSecs(),
         }));
         // Deterministic backstop: corroborated person evidence exists
         // but the model still wrote 查無 — retry once with the
         // corroborating result numbers called out explicitly.
         if (
           corroboratedIndexes.length > 0 &&
-          isNoPersonBackground(summary)
+          isNoPersonBackground(summary) &&
+          researchDeadline - Date.now() > 30_000
         ) {
           const retryResult = await ctx.inference.complete(buildPrompt(true), {
             schema: summarySchema,
-            timeout_secs: 120,
+            timeout_secs: inferenceTimeoutSecs(),
           });
           if (!isNoPersonBackground(retryResult.summary)) {
             summary = retryResult.summary;
@@ -4000,11 +4114,19 @@ export const Actions = {
       // per-field history, server-side across devices — see
       // senderHistory.ts), even if the client's blur-save never
       // landed or the inference below fails.
-      await recordSenderValues(ctx, {
+      const senderProfile = await recordSenderValues(ctx, {
         name: args.senderName,
         company: args.senderCompany,
         title: args.senderTitle,
       });
+      // Blank supplied fields fall back to the stored signature
+      // (recordSenderValues never clears it), so an agent draft
+      // without a signature still signs with the saved one.
+      const effectiveSender = {
+        name: args.senderName.trim() || senderProfile.current.name,
+        company: args.senderCompany.trim() || senderProfile.current.company,
+        title: args.senderTitle.trim() || senderProfile.current.title,
+      };
       const draftSchema = z.object({ subject: z.string(), body: z.string() });
       const draft = await ctx.inference.complete(
         [
@@ -4026,9 +4148,9 @@ export const Actions = {
               "感謝對方交換名片、簡單自我介紹、表達保持聯繫與後續合作的意願。",
             tone: args.tone,
             sender: {
-              name: args.senderName.trim(),
-              title: args.senderTitle.trim(),
-              company: args.senderCompany.trim(),
+              name: effectiveSender.name,
+              title: effectiveSender.title,
+              company: effectiveSender.company,
             },
             background: f.background.trim().slice(0, 500),
           }),
@@ -4045,11 +4167,11 @@ export const Actions = {
       const normalizedDraft = {
         subject: normalizeTaiCharProtecting(draft.subject, [
           person,
-          args.senderName,
+          effectiveSender.name,
         ]).slice(0, EMAIL_SUBJECT_LIMIT),
         body: normalizeTaiCharProtecting(draft.body, [
           person,
-          args.senderName,
+          effectiveSender.name,
         ]).slice(0, EMAIL_BODY_LIMIT),
       };
       let version: number | null = null;
@@ -4151,7 +4273,7 @@ export const Actions = {
 
   createMonthlyBackup: defineAction({
     description:
-      "建立月備份：以與匯出相同格式（data.json＋contacts.vcf＋images/ 照片與縮圖快取的 zip，可用匯入還原；手動匯出不含縮圖）備份全部名片，存入空間並只保留最近 3 期、刪除更舊的。名片多時自動分卷（每卷約 256MB 以內、各自可獨立匯入還原，不縮原圖），volumes 回傳全部卷、backup 為第一卷。可由原圖＋裁切範圍重建的顯示圖不重複儲存（比對結果快取在名片上、已驗證不重跑；未驗證的在單次時間預算內逐張驗證，逾預算先雙存並由背景任務續跑重建至瘦身完成，slimPending 回報尚待驗證張數）、文字條目壓縮，照片不重新編碼、不犧牲畫質。排程每日 23 時以 force=false 呼叫：台北時間每月最後一日一律建立／重建本月備份（當天稍早已建也重建取代，確保月底晚上的異動入備份）；若月底沒跑成（上月備份不存在、或不是月底建立的），次月起的排程會自動補建上月那期（caughtUp=true），補建成功後不重複。force=true 立即建立／重建本月備份；force=true 並指定 monthKey（YYYY-MM，限本月或上月）則重建該期，供補建後的瘦身續跑重建同一期。",
+      "建立月備份：以與匯出相同格式（data.json＋contacts.vcf＋images/ 照片與縮圖快取的 zip，可用匯入還原；手動匯出不含縮圖）備份全部名片，存入空間並只保留最近 3 期、刪除更舊的。名片多時自動分卷（每卷約 256MB 以內、各自可獨立匯入還原，不縮原圖），volumes 回傳全部卷、backup 為第一卷。可由原圖＋裁切範圍重建的顯示圖不重複儲存（比對結果快取在名片上、已驗證不重跑；未驗證的在單次時間預算內逐張驗證，逾預算先雙存並由背景任務續跑重建至瘦身完成，slimPending 回報尚待驗證張數）、文字條目壓縮，照片不重新編碼、不犧牲畫質。排程每日 23 時以 force=false 呼叫：台北時間每月最後一日一律建立／重建本月備份（當天稍早已建也重建取代，確保月底晚上的異動入備份）；若月底沒跑成（上月備份不存在、或不是月底建立的），次月起的排程會自動補建上月那期（caughtUp=true），補建成功後不重複。force=true 立即建立／重建本月備份；force=true 並指定 monthKey（YYYY-MM，限本月或上月）則重建該期，供補建後的瘦身續跑重建同一期。新備份缺照片（原圖／顯示圖／縮圖逐一以名片與檔案身分比對）若含既有備份沒有缺的照片，則保留既有備份不取代並回傳 status=kept-existing（不視為失敗，下次排程再試）。",
     request: z.object({
       force: z.boolean().default(false),
       // Period to rebuild when force=true. Omitted = current
@@ -4171,7 +4293,7 @@ export const Actions = {
       continuation: z.boolean().default(false),
     }),
     response: z.object({
-      status: z.enum(["created", "exists", "not-month-end"]),
+      status: z.enum(["created", "exists", "not-month-end", "kept-existing"]),
       // True when the period built (or found, on a concurrent
       // create) is the previous month: a catch-up for a missed
       // month-end run, or its slimming-continuation rebuild.
@@ -4364,7 +4486,7 @@ export const Actions = {
       const cacheWrites: Parameters<typeof writeSlimPlanCache>[1][] = [];
       type BackupCardResult = {
         zipEntries: ZipEntryInput[];
-        photosMissing: number;
+        missingPhotos: string[];
         vcf: string;
         entry: ReturnType<typeof buildBackupEntry>;
       };
@@ -4383,7 +4505,12 @@ export const Actions = {
         let cropQuad = card.cropQuad;
         let displayIsOriginal = false;
         let photoEnhanced = card.photoEnhanced;
-        let photosMissing = 0;
+        // Every missing file identified (card+kind+blob key),
+        // thumbnail included: the replacement check compares
+        // identities, not counts (H2 residual).
+        const missingPhotos: string[] = [];
+        const miss = (kind: string, key: string) =>
+          missingPhotos.push(`${row.id}:${kind}:${key}`);
         const displayKey = row.imageBlobKey;
         const originalKey = row.originalImageBlobKey;
 
@@ -4394,7 +4521,7 @@ export const Actions = {
             zipEntries.push({ name: originalImageFile, data: photo.bytes });
             displayIsOriginal = true;
           } else {
-            photosMissing++;
+            miss("original", originalKey);
           }
         } else if (originalKey) {
           const original = await readPhoto(originalKey);
@@ -4432,7 +4559,7 @@ export const Actions = {
                     data: display.bytes,
                   });
                 } else {
-                  photosMissing++;
+                  miss("display", displayKey);
                 }
               } else {
                 const display = await readPhoto(displayKey);
@@ -4474,7 +4601,7 @@ export const Actions = {
                 } else {
                   // Display unreachable: original + cropQuad still
                   // let import rebuild an approximation.
-                  photosMissing++;
+                  miss("display", displayKey);
                 }
               }
             }
@@ -4491,11 +4618,10 @@ export const Actions = {
               });
             }
             cropQuad = null;
-            // The original is missing either way (display kept or
-            // not); count the card once.
-            photosMissing++;
+            miss("original", originalKey);
+            if (!display) miss("display", displayKey);
           } else {
-            photosMissing++;
+            miss("original", originalKey);
             cropQuad = null;
           }
         } else if (displayKey) {
@@ -4509,7 +4635,7 @@ export const Actions = {
             });
             displayIsOriginal = true;
           } else {
-            photosMissing++;
+            miss("display", displayKey);
           }
           cropQuad = null;
         }
@@ -4524,12 +4650,14 @@ export const Actions = {
           if (thumb) {
             thumbnailImageFile = `images/card-${seq}-thumb.${thumb.ext}`;
             zipEntries.push({ name: thumbnailImageFile, data: thumb.bytes });
+          } else {
+            miss("thumbnail", row.thumbBlobKey);
           }
         }
 
         return {
           zipEntries,
-          photosMissing,
+          missingPhotos,
           vcf: buildBackupVCard(card, card.updatedAt),
           entry: buildBackupEntry(card, {
             backgroundSources: card.backgroundSources,
@@ -4563,6 +4691,7 @@ export const Actions = {
         cardCount: number;
         sizeBytes: number;
         photosMissing: number;
+        missingPhotos: string[];
         sha256: string;
       };
       const volumeMetas: VolumeMeta[] = [];
@@ -4580,10 +4709,10 @@ export const Actions = {
           cards: cardsInVolume.map((result) => result.entry),
         };
         const cardCount = cardsInVolume.length;
-        const photosMissing = cardsInVolume.reduce(
-          (sum, result) => sum + result.photosMissing,
-          0,
+        const missingPhotos = cardsInVolume.flatMap(
+          (result) => result.missingPhotos,
         );
+        const photosMissing = missingPhotos.length;
         const zipEntryInputs = [
           {
             name: "data.json",
@@ -4633,6 +4762,7 @@ export const Actions = {
           cardCount,
           sizeBytes: zipBytes.length,
           photosMissing,
+          missingPhotos,
           sha256,
         });
       };
@@ -4644,11 +4774,13 @@ export const Actions = {
             processCard(row, start + i),
           );
           for (const result of results) {
+            const jsonBytes = jsonByteLength(result.entry);
+            const vcfBytes = utf8ByteLength(result.vcf);
             const cardBytes =
               result.zipEntries.reduce((sum, e) => sum + e.data.length, 0) +
-              jsonByteLength(result.entry) +
-              utf8ByteLength(result.vcf);
-            if (volumePlanner.beginCard(cardBytes)) {
+              jsonBytes +
+              vcfBytes;
+            if (volumePlanner.beginCard(cardBytes, jsonBytes, vcfBytes)) {
               await flushVolume();
             }
             volumeCards.push(result);
@@ -4680,24 +4812,37 @@ export const Actions = {
           await ctx.blobs.delete(meta.blobKey).catch(() => undefined);
         }
       };
-      const newPhotosMissing = volumeMetas.reduce(
-        (sum, meta) => sum + meta.photosMissing,
-        0,
-      );
+      const newMissing = volumeMetas.flatMap((meta) => meta.missingPhotos);
       if (
-        !shouldReplaceMonthlyBackup(
-          existingRows.map((row) => row.photosMissing),
-          newPhotosMissing,
-        )
+        !shouldReplaceMonthlyBackupByIdentity({
+          existingMissing: existingRows.flatMap((row) =>
+            parseMissingPhotos(row.missingPhotos),
+          ),
+          existingMissingCount: existingRows.reduce(
+            (sum, row) => sum + row.photosMissing,
+            0,
+          ),
+          hasExisting: existingRows.length > 0,
+          newMissing,
+        })
       ) {
-        const existingPhotosMissing = existingRows.reduce(
-          (sum, row) => sum + row.photosMissing,
-          0,
-        );
+        // Keep the stored period and say so in the result
+        // instead of throwing: the schedule must not report a
+        // failed backup when the retained copy is intact
+        // (2027-01-02 review residual). The next run retries.
         await discardVolumes();
-        throw new Error(
-          `本次月備份有 ${newPhotosMissing} 張照片讀取失敗，多於既有備份的 ${existingPhotosMissing} 張；已保留既有備份，未取代。請稍後再試。`,
-        );
+        return {
+          status: "kept-existing" as const,
+          caughtUp,
+          backup: existingRows[0]
+            ? toMonthlyBackupOut(existingRows[0])
+            : null,
+          volumes: existingRows.map(toMonthlyBackupOut),
+          deletedCount: 0,
+          slimDropped,
+          slimPending,
+          continuationSpawned: false,
+        };
       }
       let savedVolumes: MonthlyBackupRow[];
       try {
@@ -4733,6 +4878,7 @@ export const Actions = {
           cardCount: meta.cardCount,
           sizeBytes: meta.sizeBytes,
           photosMissing: meta.photosMissing,
+          missingPhotos: JSON.stringify(meta.missingPhotos),
           sha256: meta.sha256,
           createdAt: now,
         }));

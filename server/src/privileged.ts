@@ -73,6 +73,43 @@ export function isCardPhotoBlobKey(blobKey: string): boolean {
   );
 }
 
+/** Validate that spaceDir really is a TypeScript space directory
+ * before reading anything under it (2027-01-02 review residual:
+ * containment was relative to whatever directory the caller
+ * named). The only caller is action code passing the runtime's
+ * ctx.spaceDir — never user input — so this is defence in
+ * depth: an arbitrary directory (or another app's folder)
+ * without this space's shape is refused. Checks: real
+ * directory, space.json declaring the typescript runtime and
+ * a slug, blobs/objects present, app.db present. Returns the
+ * real path; handlers use it for every join below. */
+export function validateSpaceDir(spaceDir: string): string {
+  let real: string;
+  try {
+    real = realpathSync(spaceDir);
+    if (!statSync(real).isDirectory()) throw new Error("not a directory");
+    const meta = JSON.parse(
+      readFileSync(join(real, "space.json"), "utf8"),
+    ) as { runtime?: unknown; slug?: unknown };
+    if (
+      meta.runtime !== "typescript" ||
+      typeof meta.slug !== "string" ||
+      !/^[a-z0-9][a-z0-9-]*$/.test(meta.slug)
+    ) {
+      throw new Error("not a typescript space");
+    }
+    if (!statSync(join(real, "blobs", "objects")).isDirectory()) {
+      throw new Error("no blob objects");
+    }
+    if (!statSync(join(real, "app.db")).isFile()) {
+      throw new Error("no app.db");
+    }
+  } catch {
+    throw new Error("找不到檔案。");
+  }
+  return real;
+}
+
 function isWithinDirectory(directory: string, candidate: string): boolean {
   const rel = relative(directory, candidate);
   return rel === "" || (!rel.startsWith(`..${sep}`) && rel !== ".." && !isAbsolute(rel));
@@ -169,7 +206,7 @@ export const privilegedHandlers = definePrivilegedHandlers(privileged, {
     let size: number;
     let bytes: Buffer;
     try {
-      found = findObjectFile(args.spaceDir, args.blobKey);
+      found = findObjectFile(validateSpaceDir(args.spaceDir), args.blobKey);
       size = statSync(found.objectPath).size;
     } catch {
       throw new Error("找不到這張名片的照片檔案。");
@@ -199,7 +236,7 @@ export const privilegedHandlers = definePrivilegedHandlers(privileged, {
     // read-only (WAL sidecar), report none and cleanup is skipped
     // rather than failing the backup that just succeeded.
     try {
-      const indexPath = containedBlobIndexPath(args.spaceDir);
+      const indexPath = containedBlobIndexPath(validateSpaceDir(args.spaceDir));
       const db = new Database(indexPath, { readonly: true });
       try {
         const rows = db
@@ -234,7 +271,7 @@ export const privilegedHandlers = definePrivilegedHandlers(privileged, {
     let found: { objectPath: string; contentType: string | null };
     let totalBytes: number;
     try {
-      found = findObjectFile(args.spaceDir, args.blobKey);
+      found = findObjectFile(validateSpaceDir(args.spaceDir), args.blobKey);
       totalBytes = statSync(found.objectPath).size;
     } catch {
       throw new Error("找不到這份月備份檔案。");

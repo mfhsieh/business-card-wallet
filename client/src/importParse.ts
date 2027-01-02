@@ -86,8 +86,13 @@ export function textPhasePayload(
   card: NormalizedImport,
   expect: PhotoExpect,
 ): ImportCardPayload {
-  const { displayIsOriginal: _displayIsOriginal, ...payload } = card;
+  const {
+    displayIsOriginal: _displayIsOriginal,
+    truncatedFields: _truncatedFields,
+    ...payload
+  } = card;
   void _displayIsOriginal;
+  void _truncatedFields;
   return {
     ...payload,
     imageBase64: null,
@@ -104,7 +109,14 @@ export function textPhasePayload(
 // (restored), so import must not warp it even though a crop range is
 // kept for re-adjustment. Client-only flag, stripped before the
 // importCards call.
-export type NormalizedImport = ImportCardPayload & { displayIsOriginal: boolean };
+export type NormalizedImport = ImportCardPayload & {
+  displayIsOriginal: boolean;
+  // Client-only: prose fields truncated to storage limits
+  // during normalisation, so the import report can say so
+  // instead of claiming a complete import (2027-01-02
+  // residual). Stripped before the importCards call.
+  truncatedFields?: string[];
+};
 
 // Restore ceiling (2026-12-27 second code review P1: the 500-card
 // import cap meant the user's own monthly backup would stop
@@ -812,6 +824,16 @@ export function normalizeImportCard(entry: unknown): NormalizedImport {
     createdAt,
     photoIssues,
     displayIsOriginal: record.displayIsOriginal === true,
+    truncatedFields: [
+      ...(pick("note", "notes").length > NOTES_LIMIT ? ["備註"] : []),
+      ...((pick("background") || summaries).length > BACKGROUND_LIMIT
+        ? ["背景資訊"]
+        : []),
+      ...(pick("emailSubject").length > EMAIL_SUBJECT_LIMIT
+        ? ["信件主旨"]
+        : []),
+      ...(pick("emailBody").length > EMAIL_BODY_LIMIT ? ["信件內文"] : []),
+    ],
     structuredAuthoritative: true,
   };
 }

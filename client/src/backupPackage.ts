@@ -39,6 +39,10 @@ export type BackupPackage = {
 };
 
 export const BACKUP_VOLUME_TARGET_BYTES = 256 * 1024 * 1024;
+// data.json / contacts.vcf each must stay under the 64 MiB
+// per-entry import cap, not just the volume total (long
+// notes/background fields; mirrors server BackupVolumePlanner).
+export const BACKUP_TEXT_ENTRY_TARGET_BYTES = 60 * 1024 * 1024;
 
 // Field hash for the backup signature: two independent 32-bit
 // hashes (FNV-1a + djb2) plus the length, over the JSON of every
@@ -383,11 +387,15 @@ export async function buildBackupPackage(
   let originalsMissing = 0;
   let volumeCards: CardResult[] = [];
   let volumeBytes = 0;
+  let volumeJsonBytes = 0;
+  let volumeVcfBytes = 0;
   const flushVolume = async () => {
     if (volumeCards.length === 0 && volumes.length > 0) return;
     const cardsInVolume = volumeCards;
     volumeCards = [];
     volumeBytes = 0;
+    volumeJsonBytes = 0;
+    volumeVcfBytes = 0;
     const payload = {
       app: "名片快手",
       version: 4,
@@ -422,18 +430,24 @@ export async function buildBackupPackage(
       photosMissing += result.photosMissing;
       bothPhotos += result.bothPhotos;
       originalsMissing += result.originalsMissing;
+      const jsonBytes = jsonByteLength(result.entry);
+      const vcfBytes = utf8ByteLength(result.vcf);
       const cardBytes =
         result.zipEntries.reduce((sum, e) => sum + e.data.length, 0) +
-        jsonByteLength(result.entry) +
-        utf8ByteLength(result.vcf);
+        jsonBytes +
+        vcfBytes;
       if (
         volumeCards.length > 0 &&
-        volumeBytes + cardBytes > BACKUP_VOLUME_TARGET_BYTES
+        (volumeBytes + cardBytes > BACKUP_VOLUME_TARGET_BYTES ||
+          volumeJsonBytes + jsonBytes > BACKUP_TEXT_ENTRY_TARGET_BYTES ||
+          volumeVcfBytes + vcfBytes > BACKUP_TEXT_ENTRY_TARGET_BYTES)
       ) {
         await flushVolume();
       }
       volumeCards.push(result);
       volumeBytes += cardBytes;
+      volumeJsonBytes += jsonBytes;
+      volumeVcfBytes += vcfBytes;
     }
   }
   await flushVolume();

@@ -535,6 +535,9 @@ export function CardForm(props: {
             {suggestBusy ? "判斷中…" : "建議產業標籤"}
           </button>
         </div>
+        <p className="mt-2 text-sm text-[var(--dim)]">
+          建議會依公司、部門、職稱、備註與背景判斷產業。
+        </p>
         {suggestNote && (
           <p
             role={suggestNote.isError ? "alert" : "status"}

@@ -46,7 +46,12 @@ export function deriveStoredCard(row: CardRow) {
     // Stored rows may predate the typed arrays; rebuild those from
     // the derived copies. Rows saved after the clear-fields fix
     // have both empty, so nothing resurrects.
-    { legacyDerived: true },
+    // Read-back preserves prose verbatim (preserveProse): a
+    // legacy row longer than today's limits must load whole
+    // so the user sees and can trim it, instead of loading
+    // truncated and writing the truncation back on save
+    // (2027-01-02 review residual).
+    { legacyDerived: true, preserveProse: true },
   );
   return {
     ...fields,
@@ -289,7 +294,7 @@ export const TAIWAN_REGIONS = new Set([
 // form here, which covers save, import, AI recognition and read-back.
 export function deriveCardFields(
   input: CardFields,
-  options: { legacyDerived?: boolean } = {},
+  options: { legacyDerived?: boolean; preserveProse?: boolean } = {},
 ): CardFields {
   const legacyDerived = options.legacyDerived ?? false;
   const f = {
@@ -471,18 +476,28 @@ export function deriveCardFields(
   }
   composeAddress(f);
   enforceCardInvariants(f);
-  // Prose fields truncate to the storage limits on every path, so
-  // a legacy/inference-written overlong value can never fail the
-  // next save or read-back validation (code review 2026-12-26).
-  f.notes = f.notes.slice(0, NOTES_LIMIT);
-  // 人物／公司段間空一行（separateBackgroundSections），先分段
-  // 再截斷，新增的換行不致超出儲存上限。
-  f.background = separateBackgroundSections(f.background).slice(
-    0,
-    BACKGROUND_LIMIT,
-  );
-  f.emailSubject = f.emailSubject.slice(0, EMAIL_SUBJECT_LIMIT);
-  f.emailBody = f.emailBody.slice(0, EMAIL_BODY_LIMIT);
+  // Prose fields truncate to the storage limits on write paths
+  // (save/import/inference), so an overlong value can never
+  // fail validation. Read-back (preserveProse) keeps the
+  // stored text whole: truncating on load and writing the
+  // truncation back on the next save silently destroyed the
+  // tail of legacy rows (2027-01-02 review residual). The
+  // client blocks saving an over-limit field with a clear
+  // message, and cardOut's prose caps are generous so a
+  // legacy row never fails the whole list read.
+  if (options.preserveProse) {
+    f.background = separateBackgroundSections(f.background);
+  } else {
+    f.notes = f.notes.slice(0, NOTES_LIMIT);
+    // 人物／公司段間空一行（separateBackgroundSections），先分段
+    // 再截斷，新增的換行不致超出儲存上限。
+    f.background = separateBackgroundSections(f.background).slice(
+      0,
+      BACKGROUND_LIMIT,
+    );
+    f.emailSubject = f.emailSubject.slice(0, EMAIL_SUBJECT_LIMIT);
+    f.emailBody = f.emailBody.slice(0, EMAIL_BODY_LIMIT);
+  }
   return f;
 }
 

@@ -187,6 +187,14 @@ export const cropQuadSchema = z
   .refine(isValidCropQuad, "裁切範圍不正確。");
 
 export const cardOut = cardFields.extend({
+  // Read-back prose caps are generous (not the storage limits):
+  // a legacy row longer than today's limits must still load
+  // whole so the user can see and trim it; saveCard's request
+  // schema keeps the storage limits (2027-01-02 residual).
+  notes: z.string().max(1_000_000),
+  background: z.string().max(1_000_000),
+  emailSubject: z.string().max(100_000),
+  emailBody: z.string().max(1_000_000),
   id: z.number(),
   backgroundSources: z.array(sourceSchema),
   // Deep-research lifecycle so reopening a card resumes polling a
