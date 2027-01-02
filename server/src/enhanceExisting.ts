@@ -28,6 +28,8 @@ const JPEG_QUALITY = 85;
 const MAX_DECODE_MP = 25;
 const MAX_DECODE_MB = 256;
 
+import { jpegOrientation } from "./photoValidate";
+
 /** EXIF orientation (1 = normal) from JPEG APP1, or 1 when absent /
  * unparsable. jpeg-js ignores EXIF, so a photo the browser displays
  * rotated via EXIF would come back un-rotated after re-encode —
@@ -36,74 +38,10 @@ const MAX_DECODE_MB = 256;
  * carry no EXIF. */
 export function jpegExifOrientation(bytes: Uint8Array): number {
   try {
-    if (bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) return 1;
-    let offset = 2;
-    while (offset + 4 <= bytes.length) {
-      if (bytes[offset] !== 0xff) return 1;
-      const marker = bytes[offset + 1] ?? 0;
-      // Start of scan / end of image: metadata segments are over.
-      if (marker === 0xda || marker === 0xd9) return 1;
-      const length = ((bytes[offset + 2] ?? 0) << 8) | (bytes[offset + 3] ?? 0);
-      if (length < 2 || offset + 2 + length > bytes.length) return 1;
-      if (
-        marker === 0xe1 &&
-        length >= 8 &&
-        bytes[offset + 4] === 0x45 && // E
-        bytes[offset + 5] === 0x78 && // x
-        bytes[offset + 6] === 0x69 && // i
-        bytes[offset + 7] === 0x66 && // f
-        bytes[offset + 8] === 0x00 &&
-        bytes[offset + 9] === 0x00
-      ) {
-        return readExifOrientation(bytes, offset + 10, offset + 2 + length);
-      }
-      offset += 2 + length;
-    }
-    return 1;
+    return jpegOrientation(bytes);
   } catch {
     return 1;
   }
-}
-
-function readExifOrientation(
-  bytes: Uint8Array,
-  tiffStart: number,
-  segmentEnd: number,
-): number {
-  if (tiffStart + 8 > segmentEnd) return 1;
-  const littleEndian =
-    bytes[tiffStart] === 0x49 && bytes[tiffStart + 1] === 0x49;
-  const bigEndian =
-    bytes[tiffStart] === 0x4d && bytes[tiffStart + 1] === 0x4d;
-  if (!littleEndian && !bigEndian) return 1;
-  const u16 = (at: number): number =>
-    littleEndian
-      ? (bytes[at] ?? 0) | ((bytes[at + 1] ?? 0) << 8)
-      : ((bytes[at] ?? 0) << 8) | (bytes[at + 1] ?? 0);
-  const u32 = (at: number): number =>
-    littleEndian
-      ? (bytes[at] ?? 0) |
-        ((bytes[at + 1] ?? 0) << 8) |
-        ((bytes[at + 2] ?? 0) << 16) |
-        ((bytes[at + 3] ?? 0) << 24)
-      : ((bytes[at] ?? 0) << 24) |
-        ((bytes[at + 1] ?? 0) << 16) |
-        ((bytes[at + 2] ?? 0) << 8) |
-        (bytes[at + 3] ?? 0);
-  if (u16(tiffStart + 2) !== 42) return 1;
-  const ifdStart = tiffStart + u32(tiffStart + 4);
-  if (ifdStart + 2 > segmentEnd) return 1;
-  const entries = u16(ifdStart);
-  for (let i = 0; i < entries; i++) {
-    const entry = ifdStart + 2 + i * 12;
-    if (entry + 12 > segmentEnd) return 1;
-    if (u16(entry) === 0x0112) {
-      // Orientation: SHORT, count 1, value in the first two bytes.
-      const value = u16(entry + 8);
-      return value >= 1 && value <= 8 ? value : 1;
-    }
-  }
-  return 1;
 }
 
 /** Decode a stored card photo to RGBA. Throws a user-readable
@@ -141,7 +79,11 @@ export function decodeJpegPhoto(bytes: Uint8Array): RgbaImage {
     throw new Error("照片尺寸異常，無法批次強化");
   }
   return {
-    data: new Uint8ClampedArray(decoded.data),
+    data: new Uint8ClampedArray(
+      decoded.data.buffer,
+      decoded.data.byteOffset,
+      decoded.data.byteLength,
+    ),
     width: decoded.width,
     height: decoded.height,
   };
@@ -149,10 +91,22 @@ export function decodeJpegPhoto(bytes: Uint8Array): RgbaImage {
 
 export function encodeJpegPhoto(image: RgbaImage): Uint8Array {
   const encoded = jpeg.encode(
-    { data: new Uint8Array(image.data), width: image.width, height: image.height },
+    {
+      data: new Uint8Array(
+        image.data.buffer,
+        image.data.byteOffset,
+        image.data.byteLength,
+      ),
+      width: image.width,
+      height: image.height,
+    },
     JPEG_QUALITY,
   );
-  return new Uint8Array(encoded.data);
+  return new Uint8Array(
+    encoded.data.buffer,
+    encoded.data.byteOffset,
+    encoded.data.byteLength,
+  );
 }
 
 export type EnhanceSource =

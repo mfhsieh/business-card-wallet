@@ -49,6 +49,12 @@ export const UPDATE_BRANCH = "main";
 // 仍顯示已是最新版；有程式變更才提示更新。
 export const CURRENT_COMMIT = "";
 
+const FULL_SHA_PATTERN = /^[0-9a-f]{40}$/i;
+
+function isFullCommitSha(value: unknown): value is string {
+  return typeof value === "string" && FULL_SHA_PATTERN.test(value);
+}
+
 export function shortCommit(sha: string): string {
   return sha.slice(0, 7);
 }
@@ -177,9 +183,8 @@ export function evaluateCompare(
       ? Math.max(0, Math.floor(data.ahead_by))
       : 0;
   const commits = Array.isArray(data.commits) ? data.commits : [];
-  const files = Array.isArray(data.files)
-    ? (data.files as CompareFile[])
-    : [];
+  const hasFilesArray = Array.isArray(data.files);
+  const files = hasFilesArray ? (data.files as CompareFile[]) : [];
   const { changedFileCount, codeFileCount } = classifyChangedFiles(files);
 
   // commits 清單完整（筆數等於 aheadBy）時最後一筆即 HEAD。
@@ -189,7 +194,7 @@ export function evaluateCompare(
     const last = commits[commits.length - 1] as
       | Record<string, unknown>
       | undefined;
-    if (last && typeof last.sha === "string" && last.sha !== "") {
+    if (last && isFullCommitSha(last.sha)) {
       latestCommit = last.sha;
       const commit = last.commit as Record<string, unknown> | undefined;
       if (commit && typeof commit.message === "string") {
@@ -205,6 +210,14 @@ export function evaluateCompare(
     };
   }
   if (status === "ahead") {
+    if (!hasFilesArray) {
+      return {
+        ...baseResult("error", checkedAt, currentCommit),
+        aheadBy,
+        latestCommit,
+        message: "檢查更新失敗：GitHub 未回傳變更檔案清單，請稍後再試。",
+      };
+    }
     // files 上限 300 筆：滿 300 筆可能截斷、藏有程式變更，
     // 保守視為有新版（寧可多提示，不漏掉程式修正）。
     const truncated = files.length >= 300;
@@ -255,9 +268,15 @@ export async function fetchUpdateStatus(
     return unsetVersionResult(checkedAt);
   }
   const commit = currentCommit.trim();
+  if (!isFullCommitSha(commit)) {
+    return {
+      ...baseResult("unknown", checkedAt, commit),
+      message: "目前版號格式不正確，無法檢查更新；可開啟 repo 確認。",
+    };
+  }
   const url =
     `https://api.github.com/repos/${UPDATE_REPO}/compare/` +
-    `${commit}...${UPDATE_BRANCH}`;
+    `${encodeURIComponent(commit)}...${UPDATE_BRANCH}`;
   let response: Response;
   try {
     response = await fetchFn(url, {
@@ -304,5 +323,9 @@ export async function fetchUpdateStatus(
  * 的完整 SHA。
  */
 export function buildUpdateInstruction(commit: string): string {
-  return `請依 ${UPDATE_REPO_URL} 的 commit ${commit} 更新名片快手。這是我同意更新的版本，即使之後有更新的 commit，也不要改用較新的版本。請保留全部名片資料、照片與備份，更新完成後，將 server/src/updateCheck.ts 的 CURRENT_COMMIT 改為這個 commit 的完整 SHA。`;
+  const clean = commit.trim();
+  if (!isFullCommitSha(clean)) {
+    throw new Error("無效的 commit SHA，無法產生更新指令。");
+  }
+  return `請依 ${UPDATE_REPO_URL} 的 commit ${clean} 更新名片快手。這是我同意更新的版本，即使之後有更新的 commit，也不要改用較新的版本。請保留全部名片資料、照片與備份，更新完成後，將 server/src/updateCheck.ts 的 CURRENT_COMMIT 改為這個 commit 的完整 SHA。`;
 }

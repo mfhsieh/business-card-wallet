@@ -75,7 +75,9 @@ export function planTagAssignments(
   for (const row of rows) {
     const merged = joinTags([
       ...parseTags(normalizeTaiChar(row.category)),
-      ...(additions.get(row.id) ?? []).map((t) => normalizeTaiChar(t)),
+      ...(additions.get(row.id) ?? []).flatMap((t) =>
+        parseTags(normalizeTaiChar(t)),
+      ),
     ]);
     finalTags.set(row.id, parseTags(merged));
     if (merged !== normalizeTaiChar(row.category)) {

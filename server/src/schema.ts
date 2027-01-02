@@ -1,4 +1,5 @@
 import {
+  index,
   integer,
   sqliteTable,
   text,
@@ -210,6 +211,8 @@ export const cards = sqliteTable("cards", {
   // 模型與資料庫不一致，未來產生 migration 時會誤判）：
   // saveRequestId 冪等鍵唯一，null 不受限。
   uniqueIndex("cards_save_request_id_unique").on(table.saveRequestId),
+  index("cards_created_at_id_idx").on(table.createdAt, table.id),
+  index("cards_bg_research_status_idx").on(table.backgroundResearchStatus),
 ]);
 
 // Monthly backups (user 2026-12-26「把名片資料用匯出功能，每月月底

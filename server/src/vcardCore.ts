@@ -151,6 +151,17 @@ export function buildVCardFromFields(
   if (f.taxId.trim()) {
     lines.push(`X-TAX-ID;CHARSET=UTF-8:${vcardEscape(f.taxId.trim())}`);
   }
+function sanitizeVcardType(raw: string, fallback: string): string {
+  const upper = raw.trim().toUpperCase();
+  return /^[A-Z0-9-]+$/.test(upper) ? upper : fallback;
+}
+
+function sanitizeVcardUri(raw: string): string {
+  // RFC 2426 §3.6.8: URL is a URI value (not TEXT), so commas/semicolons
+  // must stay intact; only strip CR/LF and control characters.
+  return raw.trim().replace(/[\r\n\u0000-\u001f\u007f]+/g, "");
+}
+
   // +886 storage form; 客服專線 (service) exports as TYPE=WORK
   // grouped with X-ABLabel:客服專線 (Apple convention).
   let itemIndex = 1;
@@ -162,13 +173,13 @@ export function buildVCardFromFields(
       lines.push(`${item}.TEL;TYPE=WORK:${value}`);
       lines.push(`${item}.X-ABLabel:客服專線`);
     } else {
-      lines.push(`TEL;TYPE=${phone.type.toUpperCase()}:${value}`);
+      lines.push(`TEL;TYPE=${sanitizeVcardType(phone.type, "WORK")}:${value}`);
     }
   }
   for (const fax of f.faxes) {
     if (!fax.value.trim()) continue;
     lines.push(
-      `TEL;TYPE=${fax.type.toUpperCase()},FAX:${vcardEscape(toStoredPhoneNumber(fax.value))}${fax.ext.trim() ? `;ext=${vcardEscape(fax.ext.trim())}` : ""}`,
+      `TEL;TYPE=${sanitizeVcardType(fax.type, "WORK")},FAX:${vcardEscape(toStoredPhoneNumber(fax.value))}${fax.ext.trim() ? `;ext=${vcardEscape(fax.ext.trim())}` : ""}`,
     );
   }
   for (const email of f.emails) {
@@ -177,14 +188,14 @@ export function buildVCardFromFields(
     // standard type plus the work/home extension, mirroring the
     // client buildVCard (2026-12-27 user request).
     lines.push(
-      `EMAIL;TYPE=INTERNET,${email.type.toUpperCase()}:${vcardEscape(email.value.trim())}`,
+      `EMAIL;TYPE=INTERNET,${sanitizeVcardType(email.type, "WORK")}:${vcardEscape(email.value.trim())}`,
     );
   }
   for (const url of f.urls) {
-    if (!url.value.trim()) continue;
-    const value = url.value.trim();
+    const clean = sanitizeVcardUri(url.value);
+    if (!clean) continue;
     lines.push(
-      `URL;TYPE=${url.type.toUpperCase()}:${vcardEscape(/^https?:\/\//i.test(value) ? value : `https://${value}`)}`,
+      `URL;TYPE=${sanitizeVcardType(url.type, "WORK")}:${/^https?:\/\//i.test(clean) ? clean : `https://${clean}`}`,
     );
   }
   // ADR seven parts in RFC 2426 order; street carries house
