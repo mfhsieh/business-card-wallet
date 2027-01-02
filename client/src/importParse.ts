@@ -861,6 +861,8 @@ export class BackupJsonStreamParser {
   private depth = 0;
   private inString = false;
   private escaped = false;
+  private expectingKey = true;
+  private bufferingKey = false;
   private stringBuf = "";
   private lastKey: string | null = null;
   private awaitingCardsValue = false;
@@ -905,7 +907,7 @@ export class BackupJsonStreamParser {
       const ch = chunk[i] as string;
       if (this.phase === "done") return;
       if (this.inString) {
-        if (this.phase === "seek-cards" && this.depth === 1) {
+        if (this.bufferingKey) {
           this.stringBuf += ch;
         }
         if (this.escaped) {
@@ -914,13 +916,14 @@ export class BackupJsonStreamParser {
           this.escaped = true;
         } else if (ch === '"') {
           this.inString = false;
-          if (this.phase === "seek-cards" && this.depth === 1) {
+          if (this.bufferingKey) {
             try {
               this.lastKey = JSON.parse(this.stringBuf) as string;
             } catch {
               this.lastKey = null;
             }
             this.stringBuf = "";
+            this.bufferingKey = false;
           }
         }
         continue;
@@ -929,13 +932,13 @@ export class BackupJsonStreamParser {
         this.inString = true;
         this.escaped = false;
         if (this.phase === "seek-cards" && this.depth === 1) {
-          if (this.awaitingCardsValue) {
-            // A string value after "cards": cannot be the cards array;
-            // reset and skip buffering non-key strings.
+          if (this.expectingKey) {
+            this.bufferingKey = true;
+            this.stringBuf = '"';
+          } else {
+            this.bufferingKey = false;
             this.awaitingCardsValue = false;
             this.stringBuf = "";
-          } else {
-            this.stringBuf = '"';
           }
         }
         if (this.phase === "in-cards" && !this.elementStarted) {
@@ -952,6 +955,7 @@ export class BackupJsonStreamParser {
         } else if (ch === "{") {
           this.phase = "seek-cards";
           this.depth = 1;
+          this.expectingKey = true;
         } else if (!/\s/.test(ch)) {
           this.fail();
         }
@@ -973,8 +977,10 @@ export class BackupJsonStreamParser {
         } else if (ch === ":" && this.depth === 1) {
           this.awaitingCardsValue = this.lastKey === "cards";
           this.lastKey = null;
+          this.expectingKey = false;
         } else if (ch === "," && this.depth === 1) {
           this.awaitingCardsValue = false;
+          this.expectingKey = true;
         }
         continue;
       }

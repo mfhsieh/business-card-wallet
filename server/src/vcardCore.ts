@@ -74,6 +74,17 @@ export function foldLine(line: string): string {
   return chunks.join("\r\n ");
 }
 
+function sanitizeVcardType(raw: string, fallback: string): string {
+  const upper = raw.trim().toUpperCase();
+  return /^[A-Z0-9-]+$/.test(upper) ? upper : fallback;
+}
+
+function sanitizeVcardUri(raw: string): string {
+  // RFC 2426 §3.6.8: URL is a URI value (not TEXT), so commas/semicolons
+  // must stay intact; only strip CR/LF and control characters.
+  return raw.trim().replace(/[\r\n\u0000-\u001f\u007f]+/g, "");
+}
+
 export function buildVCardFromFields(
   f: VCardFields,
   revIso?: string | null,
@@ -151,17 +162,6 @@ export function buildVCardFromFields(
   if (f.taxId.trim()) {
     lines.push(`X-TAX-ID;CHARSET=UTF-8:${vcardEscape(f.taxId.trim())}`);
   }
-function sanitizeVcardType(raw: string, fallback: string): string {
-  const upper = raw.trim().toUpperCase();
-  return /^[A-Z0-9-]+$/.test(upper) ? upper : fallback;
-}
-
-function sanitizeVcardUri(raw: string): string {
-  // RFC 2426 §3.6.8: URL is a URI value (not TEXT), so commas/semicolons
-  // must stay intact; only strip CR/LF and control characters.
-  return raw.trim().replace(/[\r\n\u0000-\u001f\u007f]+/g, "");
-}
-
   // +886 storage form; 客服專線 (service) exports as TYPE=WORK
   // grouped with X-ABLabel:客服專線 (Apple convention).
   let itemIndex = 1;
